@@ -2,11 +2,24 @@
 
 Planned Rust reader and writer for OWL/XML.
 
-Development is at the repository setup stage. The goal is a reusable codec with explicit resource limits and documented streaming behavior.
+The first reader streams a UTF-8 XML 1.0 subset over Tokio. It emits ontology
+identity, prefix declarations, import IRIs, all six entity declaration kinds,
+and named-class subclass axioms through an awaited sink. IRIs follow inherited
+`xml:base`, and abbreviated IRIs expand through that document's declarations.
+Imports are delivered to the caller for resolution.
+
+Input, individual XML events, import text, and prefix storage have separate
+limits. Backpressure stops the parser at the current event with at most 8 KiB
+of source read-ahead. Use a transactional sink if a later parse error must
+roll back previously accepted events.
+
+Annotations, general class expressions, other axiom types, and non-ASCII
+prefix syntax remain outside the reader slice. Unsupported input produces a
+typed error. A writer and conformance suite qualification are upcoming.
 
 ## Standards and conformance targets
 
-Read and write [OWL 2 XML Serialization, Second Edition](https://www.w3.org/TR/owl2-xml-serialization/).
+Read and write [OWL 2 XML Serialization, Second Edition](https://www.w3.org/TR/2012/REC-owl2-xml-serialization-20121211/).
 
 The shared RDF stack targets full [RDF 1.1](https://www.w3.org/TR/rdf11-concepts/) and
 [RDF 1.2](https://www.w3.org/TR/rdf12-concepts/) support. Each RDF codec will
