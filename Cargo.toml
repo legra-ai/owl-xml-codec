@@ -1,0 +1,19 @@
+[package]
+name = "owl-xml-codec"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99.1"
+description = "Streaming OWL 2 XML codec"
+repository = "https://github.com/legra-ai/owl-xml-codec"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+iri-rfc3987 = "=0.3.20"
+owl-structural-model = "=2.3.22"
+quick-xml = { version = "0.42.0", features = ["async-tokio"] }
+thiserror = "2"
+tokio = { version = "1", features = ["io-util"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-util", "rt", "macros"] }

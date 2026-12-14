@@ -1,0 +1,184 @@
+//! Bounded, asynchronous input for an OWL/XML document subset.
+
+use std::num::NonZeroUsize;
+
+use iri_rfc3987::Iri;
+use owl_structural_model::{Axiom, OntologyId};
+use quick_xml::NsReader;
+use quick_xml::events::Event;
+use tokio::io::{AsyncRead, AsyncReadExt, BufReader};
+
+mod document;
+mod event_input;
+use document::{Machine, check_text};
+use event_input::EventInput;
+
+const READ_AHEAD: usize = 8192;
+
+/// Initial document base and independent input and state budgets.
+pub struct Config {
+    base: Iri<String>,
+    max_bytes: usize,
+    max_event_bytes: usize,
+    max_prefixes: usize,
+}
+
+impl Config {
+    /// The default state budgets allow 64 KiB per XML event and 64 prefixes.
+    pub const fn new(base: Iri<String>, max_bytes: NonZeroUsize) -> Self {
+        Self {
+            base,
+            max_bytes: max_bytes.get(),
+            max_event_bytes: 64 * 1024,
+            max_prefixes: 64,
+        }
+    }
+
+    /// Set the event byte budget and maximum number of active prefix declarations.
+    pub const fn with_state_limits(
+        mut self,
+        max_event_bytes: NonZeroUsize,
+        max_prefixes: NonZeroUsize,
+    ) -> Self {
+        self.max_event_bytes = max_event_bytes.get();
+        self.max_prefixes = max_prefixes.get();
+        self
+    }
+}
+
+/// Ontology information delivered in document order.
+#[derive(Debug, PartialEq, Eq)]
+pub enum OntologyEvent {
+    Ontology(OntologyId),
+    Prefix { name: String, iri: Iri<String> },
+    Import(Iri<String>),
+    Axiom(Box<Axiom>),
+}
+
+/// Terminal failure. Events already accepted by the sink remain accepted.
+#[derive(Debug, thiserror::Error)]
+pub enum Error<E> {
+    #[error("OWL/XML input I/O failed: {0}")]
+    Io(std::sync::Arc<std::io::Error>),
+    #[error("XML parsing failed: {0}")]
+    Xml(#[from] quick_xml::Error),
+    #[error("OWL/XML document exceeds the {limit}-byte input budget")]
+    InputLimit { limit: usize },
+    #[error("OWL/XML XML event exceeds the {limit}-byte budget")]
+    EventLimit { limit: usize },
+    #[error("OWL/XML import text exceeds the {limit}-byte budget")]
+    ImportLimit { limit: usize },
+    #[error("OWL/XML prefix table exceeds {limit} declarations")]
+    PrefixLimit { limit: usize },
+    #[error("invalid OWL/XML: {0}")]
+    Syntax(&'static str),
+    #[error("unsupported OWL/XML construct: {0}")]
+    Unsupported(&'static str),
+    #[error("ontology event consumer rejected an event")]
+    Sink(E),
+}
+
+/// Decode UTF-8 XML 1.0 and await the sink for every ontology event.
+///
+/// An import event reports its resolved IRI. Callers decide how to load it.
+/// The source can read ahead up to 8 KiB. A failed or cancelled read can have
+/// emitted earlier events. A transactional sink can provide atomic ingestion.
+pub async fn read<R, F, E>(source: R, config: &Config, mut sink: F) -> Result<(), Error<E>>
+where
+    R: AsyncRead + Unpin,
+    F: AsyncFnMut(OntologyEvent) -> Result<(), E>,
+{
+    let mut reader = NsReader::from_reader(EventInput::new(BufReader::with_capacity(
+        READ_AHEAD,
+        source.take((config.max_bytes as u64).saturating_add(1)),
+    )));
+    reader.config_mut().expand_empty_elements = true;
+    reader.config_mut().check_comments = true;
+    let mut machine = Machine::new(config);
+    let mut buffer = Vec::new();
+    let mut first_event = true;
+    loop {
+        reader.get_mut().begin(config.max_event_bytes);
+        let result = reader.read_event_into_async(&mut buffer).await;
+        if reader.buffer_position() > config.max_bytes as u64
+            || reader.get_ref().inner().get_ref().limit() == 0
+        {
+            return Err(Error::InputLimit {
+                limit: config.max_bytes,
+            });
+        }
+        if reader.get_ref().exceeded() {
+            return Err(Error::EventLimit {
+                limit: config.max_event_bytes,
+            });
+        }
+        let event = result.map_err(|error| match error {
+            quick_xml::Error::Io(error) => Error::Io(error),
+            error => Error::Xml(error),
+        })?;
+        let declaration_allowed = std::mem::replace(&mut first_event, false);
+        let output = match event {
+            Event::Start(element) => machine.start(reader.resolver(), &element)?,
+            Event::End(_) => machine.end()?,
+            Event::Text(value) => {
+                check_text(value.as_ref())?;
+                machine.append(&value.xml10_content())?;
+                None
+            }
+            Event::CData(value) => {
+                check_text(value.as_ref())?;
+                if !machine.in_import() {
+                    return Err(Error::Syntax("CDATA outside Import"));
+                }
+                machine.append(&value.xml10_content())?;
+                None
+            }
+            Event::GeneralRef(value) => {
+                if !machine.in_import() {
+                    return Err(Error::Syntax("entity reference outside Import"));
+                }
+                let c = match value.resolve_char_ref()? {
+                    Some(c) => c,
+                    None => match value.as_ref() {
+                        "lt" => '<',
+                        "gt" => '>',
+                        "amp" => '&',
+                        "apos" => '\'',
+                        "quot" => '"',
+                        _ => return Err(Error::Unsupported("custom XML entity")),
+                    },
+                };
+                machine.append(c.encode_utf8(&mut [0; 4]))?;
+                None
+            }
+            Event::Comment(value) => {
+                check_text(value.as_ref())?;
+                None
+            }
+            Event::PI(value) => {
+                check_text(value.as_ref())?;
+                None
+            }
+            Event::Decl(value) if declaration_allowed => {
+                let encoding = value
+                    .encoding()
+                    .transpose()
+                    .map_err(|_| Error::Syntax("invalid XML encoding declaration"))?;
+                if value.version()?.as_ref() != "1.0"
+                    || encoding.is_some_and(|name| !name.eq_ignore_ascii_case("UTF-8"))
+                {
+                    return Err(Error::Unsupported("only UTF-8 XML 1.0"));
+                }
+                None
+            }
+            Event::Decl(_) | Event::Empty(_) => return Err(Error::Syntax("unexpected XML event")),
+            Event::DocType(_) => return Err(Error::Unsupported("DTD")),
+            Event::Eof if machine.closed() => return Ok(()),
+            Event::Eof => return Err(Error::Syntax("missing or incomplete Ontology root")),
+        };
+        if let Some(event) = output {
+            sink(event).await.map_err(Error::Sink)?;
+        }
+        buffer.clear();
+    }
+}
