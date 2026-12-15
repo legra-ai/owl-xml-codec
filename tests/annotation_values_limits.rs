@@ -221,3 +221,64 @@ async fn rdf_blank_labels_must_also_be_xml_nc_names() {
         }
     }
 }
+
+#[tokio::test]
+async fn scope_authority_is_bounded_before_document_processing() {
+    let scope = iri(&format!("urn:{}", "x".repeat(2048)));
+    let cfg = config()
+        .with_state_limits(nz(128), nz(4))
+        .with_blank_node_scope(scope.clone());
+    assert!(matches!(
+        events(b"", &cfg).await,
+        Err(Error::StructureLimit("blank-node scope bytes"))
+    ));
+    let a = axiom(AnnotationValue::AnonymousIndividual(
+        BlankNodeId::try_new(scope, "a".to_owned()).unwrap(),
+    ));
+    let mut w = OwlXmlWriter::new(
+        Vec::new(),
+        WriteLimits {
+            event_bytes: nz(256),
+            prefixes: 0,
+        },
+    );
+    w.write_event(&OntologyEvent::Ontology(OntologyId::anonymous()))
+        .await
+        .unwrap();
+    assert!(matches!(
+        w.write_event(&OntologyEvent::Axiom(Box::new(a))).await,
+        Err(WriteError::EventLimit { limit: 256 })
+    ));
+}
+
+#[tokio::test]
+async fn exact_encoded_annotation_budget_includes_escape_expansion() {
+    let a = axiom(AnnotationValue::Literal(OwlLiteral::string(
+        "<&>\"'".repeat(8),
+    )));
+    let full = encode(a.clone()).await;
+    let start = full.iter().position(|v| *v == b'\n').unwrap() + 1;
+    let count = full.len() - start - b"</Ontology>\n".len();
+    for (limit, ok) in [(count, true), (count - 1, false)] {
+        let mut w = OwlXmlWriter::new(
+            Vec::new(),
+            WriteLimits {
+                event_bytes: nz(limit),
+                prefixes: 0,
+            },
+        );
+        w.write_event(&OntologyEvent::Ontology(OntologyId::anonymous()))
+            .await
+            .unwrap();
+        let result = w
+            .write_event(&OntologyEvent::Axiom(Box::new(a.clone())))
+            .await;
+        if ok {
+            result.unwrap();
+            w.finish().await.unwrap();
+            assert_eq!(w.into_inner(), full);
+        } else {
+            assert!(matches!(result,Err(WriteError::EventLimit{limit:l}) if l==limit));
+        }
+    }
+}
