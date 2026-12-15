@@ -7,7 +7,9 @@ identity, prefix declarations, import IRIs, all six entity declaration kinds,
 and named-class `SubClassOf`, `EquivalentClasses`, `DisjointClasses`, and
 `DisjointUnion` axioms through an awaited sink. The seven unary
 object-property characteristic axioms accept named properties and
-`ObjectInverseOf` expressions. IRIs follow inherited
+`ObjectInverseOf` expressions. `SubObjectPropertyOf` and
+`InverseObjectProperties` support those same operands. Property chains
+remain unsupported. IRIs follow inherited
 `xml:base`, and abbreviated IRIs expand through that document's declarations.
 Imports are delivered to the caller for resolution.
 

@@ -1,7 +1,9 @@
 use std::{collections::BTreeSet, convert::Infallible, io, num::NonZeroUsize};
 
 use iri_rfc3987::{Iri, IriRef};
-use owl_structural_model::{Axiom, ClassExpression, EntityKind, ObjectPropertyExpression};
+use owl_structural_model::{
+    Axiom, ClassExpression, EntityKind, ObjectPropertyExpression, SubObjectPropertyExpression,
+};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use crate::{
@@ -270,6 +272,17 @@ impl Encoder {
             Axiom::DisjointUnion { class, classes, .. } => {
                 self.class_list("DisjointUnion", Some(class), classes.as_slice())
             }
+            Axiom::SubObjectPropertyOf {
+                sub_property: SubObjectPropertyExpression::Property(sub),
+                super_property: sup,
+                ..
+            } => self.property_axiom("SubObjectPropertyOf", [sub, sup]),
+            Axiom::SubObjectPropertyOf { .. } => {
+                Err(WriteError::Unsupported("object property chain"))
+            }
+            Axiom::InverseObjectProperties { properties, .. } => {
+                self.property_axiom("InverseObjectProperties", properties.as_slice())
+            }
             Axiom::FunctionalObjectProperty { property, .. }
             | Axiom::InverseFunctionalObjectProperty { property, .. }
             | Axiom::ReflexiveObjectProperty { property, .. }
@@ -277,28 +290,37 @@ impl Encoder {
             | Axiom::SymmetricObjectProperty { property, .. }
             | Axiom::AsymmetricObjectProperty { property, .. }
             | Axiom::TransitiveObjectProperty { property, .. } => {
-                let tag = axiom.kind().functional_syntax_production();
-                self.append("<")?;
-                self.append(tag)?;
-                self.append(">")?;
-                match property {
-                    ObjectPropertyExpression::Named(iri) => {
-                        self.entity(EntityKind::ObjectProperty, iri)?
-                    }
-                    ObjectPropertyExpression::InverseOf(iri) => {
-                        self.append("<ObjectInverseOf>")?;
-                        self.entity(EntityKind::ObjectProperty, iri)?;
-                        self.append("</ObjectInverseOf>")?;
-                    }
-                }
-                self.append("</")?;
-                self.append(tag)?;
-                self.append(">\n")
+                self.property_axiom(axiom.kind().functional_syntax_production(), [property])
             }
             Axiom::SubClassOf { .. } => Err(WriteError::Unsupported("complex class expression")),
             _ => Err(WriteError::Unsupported("axiom type")),
         }
     }
+    fn property_axiom<'a>(
+        &mut self,
+        tag: &str,
+        properties: impl IntoIterator<Item = &'a ObjectPropertyExpression>,
+    ) -> Result<(), WriteError> {
+        self.append("<")?;
+        self.append(tag)?;
+        self.append(">")?;
+        for property in properties {
+            match property {
+                ObjectPropertyExpression::Named(iri) => {
+                    self.entity(EntityKind::ObjectProperty, iri)?
+                }
+                ObjectPropertyExpression::InverseOf(iri) => {
+                    self.append("<ObjectInverseOf>")?;
+                    self.entity(EntityKind::ObjectProperty, iri)?;
+                    self.append("</ObjectInverseOf>")?;
+                }
+            }
+        }
+        self.append("</")?;
+        self.append(tag)?;
+        self.append(">\n")
+    }
+
     fn class_list(
         &mut self,
         tag: &str,
