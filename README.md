@@ -1,6 +1,6 @@
 # owl-xml-codec
 
-Planned Rust reader and writer for OWL/XML.
+Rust reader and writer for a subset of OWL/XML.
 
 The first reader streams a UTF-8 XML 1.0 subset over Tokio. It emits ontology
 identity, prefix declarations, import IRIs, all six entity declaration kinds,
@@ -15,7 +15,15 @@ roll back previously accepted events.
 
 Annotations, general class expressions, other axiom types, and non-ASCII
 prefix syntax remain outside the reader slice. Unsupported input produces a
-typed error. A writer and conformance suite qualification are upcoming.
+typed error. Full conformance suite qualification remains open.
+
+`OwlXmlWriter` writes the same ontology event subset. It emits UTF-8 with the
+OWL namespace, escapes XML values, and writes absolute IRIs. It refuses IRIs
+whose identity would change on XML Base resolution. It bounds each encoded
+event and the prefix names retained for duplicate detection. Each write
+awaits the Tokio sink, and `finish` closes the document and flushes the sink.
+Invalid events fail before writing. Sink failures and cancelled writes stop
+the writer and can leave a partial event.
 
 ## Standards and conformance targets
 

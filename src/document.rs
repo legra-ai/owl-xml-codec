@@ -8,7 +8,7 @@ use quick_xml::name::{NamespaceResolver, ResolveResult};
 
 use crate::{Config, Error, OntologyEvent};
 
-const OWL: &str = "http://www.w3.org/2002/07/owl#";
+pub(super) const OWL: &str = "http://www.w3.org/2002/07/owl#";
 const XML: &str = "http://www.w3.org/XML/1998/namespace";
 const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 
@@ -27,7 +27,7 @@ enum Kind {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Phase {
+pub(super) enum Phase {
     Prefix,
     Import,
     Axiom,
@@ -297,7 +297,7 @@ fn entity_iri<E>(
     }
 }
 
-fn ascii_prefix<E>(name: &str) -> Result<(), Error<E>> {
+pub(super) fn ascii_prefix<E>(name: &str) -> Result<(), Error<E>> {
     if name.is_empty() {
         return Ok(());
     }
