@@ -11,7 +11,8 @@ object-property characteristic axioms accept named properties and
 `InverseObjectProperties` support those same operands. `SubObjectPropertyOf` also accepts ordered
 `ObjectPropertyChain` operands with named or inverse members. Reading a chain
 defaults to at most 1024 members, configurable with
-`with_property_chain_limit`. IRIs follow inherited
+`with_property_chain_limit`. The two object property domain and range
+axioms accept a named or inverse property and a named class. IRIs follow inherited
 `xml:base`, and abbreviated IRIs expand through that document's declarations.
 Imports are delivered to the caller for resolution.
 
