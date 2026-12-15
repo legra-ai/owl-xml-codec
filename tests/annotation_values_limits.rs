@@ -185,3 +185,39 @@ async fn writer_event_budget_and_scope_failure_preserve_output_order() {
     w.finish().await.unwrap();
     assert_eq!(events(&w.into_inner(), &config()).await.unwrap().len(), 2);
 }
+
+#[tokio::test]
+async fn rdf_blank_labels_must_also_be_xml_nc_names() {
+    for label in ["1node", "a:b"] {
+        let xml = format!(
+            "<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\"><Declaration><Annotation><AnnotationProperty IRI=\"urn:a\"/><AnonymousIndividual nodeID=\"{label}\"/></Annotation><Class IRI=\"urn:C\"/></Declaration></Ontology>"
+        );
+        assert!(
+            events(
+                xml.as_bytes(),
+                &config().with_blank_node_scope(iri("urn:s"))
+            )
+            .await
+            .is_err()
+        );
+        if let Ok(v) = BlankNodeId::try_new(iri("urn:s"), label.to_owned()) {
+            let mut w = OwlXmlWriter::new(
+                Vec::new(),
+                WriteLimits {
+                    event_bytes: nz(4096),
+                    prefixes: 0,
+                },
+            );
+            w.write_event(&OntologyEvent::Ontology(OntologyId::anonymous()))
+                .await
+                .unwrap();
+            assert!(
+                w.write_event(&OntologyEvent::Axiom(Box::new(axiom(
+                    AnnotationValue::AnonymousIndividual(v)
+                ))))
+                .await
+                .is_err()
+            );
+        }
+    }
+}

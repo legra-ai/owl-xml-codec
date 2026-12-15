@@ -135,6 +135,13 @@ where
     R: AsyncRead + Unpin,
     F: AsyncFnMut(OntologyEvent) -> Result<(), E>,
 {
+    if config
+        .blank_node_scope
+        .as_ref()
+        .is_some_and(|scope| scope.as_str().len() > config.max_event_bytes)
+    {
+        return Err(Error::StructureLimit("blank-node scope bytes"));
+    }
     let mut reader = NsReader::from_reader(EventInput::new(BufReader::with_capacity(
         READ_AHEAD,
         source.take((config.max_bytes as u64).saturating_add(1)),

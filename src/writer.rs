@@ -9,7 +9,7 @@ use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use crate::{
     OntologyEvent,
-    document::{OWL, Phase, ascii_prefix, check_text},
+    document::{OWL, Phase, ascii_prefix, check_text, nc_name},
 };
 
 /// Limits on one encoded event and stored prefix declarations.
@@ -199,8 +199,21 @@ impl Encoder {
     }
 
     fn escaped(&mut self, text: &str) -> Result<(), WriteError> {
-        self.check_size(text.len())?;
-        self.append(&quick_xml::escape::escape(text))
+        // Append bounded fragments directly: do not allocate an expanded temporary.
+        for c in text.chars() {
+            match c {
+                '&' => self.append("&amp;")?,
+                '<' => self.append("&lt;")?,
+                '>' => self.append("&gt;")?,
+                '\"' => self.append("&quot;")?,
+                '\'' => self.append("&apos;")?,
+                _ => {
+                    let mut bytes = [0; 4];
+                    self.append(c.encode_utf8(&mut bytes))?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn attribute(&mut self, name: &str, value: &str) -> Result<(), WriteError> {
@@ -412,6 +425,10 @@ impl Encoder {
                 self.append("</IRI>")?;
             }
             AnnotationValue::AnonymousIndividual(v) => {
+                self.check_size(v.scope().as_str().len())?;
+                if !nc_name(v.label()) {
+                    return Err(WriteError::Unsupported("nodeID must be an XML NCName"));
+                }
                 if self.blank_scope.as_ref().is_some_and(|s| s != v.scope()) {
                     return Err(WriteError::Unsupported(
                         "multiple anonymous individual scopes in one document",
