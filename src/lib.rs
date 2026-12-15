@@ -26,6 +26,9 @@ pub struct Config {
     max_prefixes: usize,
     max_class_operands: usize,
     max_property_chain: usize,
+    max_depth: usize,
+    max_axiom_nodes: usize,
+    blank_node_scope: Option<Iri<String>>,
 }
 
 impl Config {
@@ -38,6 +41,9 @@ impl Config {
             max_prefixes: 64,
             max_class_operands: 1024,
             max_property_chain: 1024,
+            max_depth: 64,
+            max_axiom_nodes: 4096,
+            blank_node_scope: None,
         }
     }
 
@@ -49,6 +55,20 @@ impl Config {
     ) -> Self {
         self.max_event_bytes = max_event_bytes.get();
         self.max_prefixes = max_prefixes.get();
+        self
+    }
+
+    /// Bound nesting and total structural nodes in one axiom (defaults: 64 and 4096).
+    pub const fn with_structure_limits(mut self, depth: NonZeroUsize, nodes: NonZeroUsize) -> Self {
+        self.max_depth = depth.get();
+        self.max_axiom_nodes = nodes.get();
+        self
+    }
+
+    /// Supply the caller-owned identity scope for document-local anonymous individuals.
+    /// Without this explicit scope, anonymous annotation values are rejected.
+    pub fn with_blank_node_scope(mut self, scope: Iri<String>) -> Self {
+        self.blank_node_scope = Some(scope);
         self
     }
 
@@ -95,6 +115,8 @@ pub enum Error<E> {
     ClassOperandLimit { limit: usize },
     #[error("OWL/XML object property chain exceeds {limit} members")]
     PropertyChainLimit { limit: usize },
+    #[error("OWL/XML structural limit exceeded: {0}")]
+    StructureLimit(&'static str),
     #[error("invalid OWL/XML: {0}")]
     Syntax(&'static str),
     #[error("unsupported OWL/XML construct: {0}")]
@@ -152,15 +174,15 @@ where
             }
             Event::CData(value) => {
                 check_text(value.as_ref())?;
-                if !machine.in_import() {
-                    return Err(Error::Syntax("CDATA outside Import"));
+                if !machine.in_text() {
+                    return Err(Error::Syntax("CDATA outside text value"));
                 }
                 machine.append(&value.xml10_content())?;
                 None
             }
             Event::GeneralRef(value) => {
-                if !machine.in_import() {
-                    return Err(Error::Syntax("entity reference outside Import"));
+                if !machine.in_text() {
+                    return Err(Error::Syntax("entity reference outside text value"));
                 }
                 let c = match value.resolve_char_ref()? {
                     Some(c) => c,
