@@ -4,12 +4,14 @@ Rust reader and writer for a subset of OWL/XML.
 
 The first reader streams a UTF-8 XML 1.0 subset over Tokio. It emits ontology
 identity, prefix declarations, import IRIs, all six entity declaration kinds,
-and named-class subclass axioms through an awaited sink. IRIs follow inherited
+and named-class `SubClassOf`, `EquivalentClasses`, `DisjointClasses`, and
+`DisjointUnion` axioms through an awaited sink. IRIs follow inherited
 `xml:base`, and abbreviated IRIs expand through that document's declarations.
 Imports are delivered to the caller for resolution.
 
-Input, individual XML events, import text, and prefix storage have separate
-limits. Backpressure stops the parser at the current event with at most 8 KiB
+Input, individual XML events, import text, prefix storage, and n-ary class
+axiom list operands have separate limits. The default class list limit is
+1024, configurable with `Config::with_class_operand_limit`. Backpressure stops the parser at the current event with at most 8 KiB
 of source read-ahead. Use a transactional sink if a later parse error must
 roll back previously accepted events.
 
@@ -19,7 +21,7 @@ typed error. Full conformance suite qualification remains open.
 
 `OwlXmlWriter` writes the same ontology event subset. It emits UTF-8 with the
 OWL namespace, escapes XML values, and writes absolute IRIs. It refuses IRIs
-whose identity would change on XML Base resolution. It bounds each encoded
+whose identity would change on XML Base resolution. It preserves source order and repeated class list operands. It bounds each encoded
 event and the prefix names retained for duplicate detection. Each write
 awaits the Tokio sink, and `finish` closes the document and flushes the sink.
 Invalid events fail before writing. Sink failures and cancelled writes stop

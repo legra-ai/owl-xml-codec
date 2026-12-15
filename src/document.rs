@@ -22,8 +22,69 @@ enum Kind {
     Prefix { name: String, iri: Iri<String> },
     Import(String),
     Declaration(Option<Entity>),
-    SubClassOf(Vec<Iri<String>>),
+    Classes(ClassAxiom, Vec<Iri<String>>),
     Entity(Entity),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClassAxiom {
+    SubClassOf,
+    EquivalentClasses,
+    DisjointClasses,
+    DisjointUnion,
+}
+
+impl ClassAxiom {
+    fn new_frame(name: &str) -> Option<Kind> {
+        let form = match name {
+            "SubClassOf" => Self::SubClassOf,
+            "EquivalentClasses" => Self::EquivalentClasses,
+            "DisjointClasses" => Self::DisjointClasses,
+            "DisjointUnion" => Self::DisjointUnion,
+            _ => return None,
+        };
+        Some(Kind::Classes(form, Vec::new()))
+    }
+
+    fn finish<E>(self, operands: Vec<Iri<String>>) -> Result<Axiom, Error<E>> {
+        if self == Self::SubClassOf {
+            let [sub, sup]: [Iri<String>; 2] = operands
+                .try_into()
+                .map_err(|_| Error::Syntax("SubClassOf requires two class operands"))?;
+            return Ok(Axiom::sub_class_of(
+                ClassExpression::named(sub),
+                ClassExpression::named(sup),
+            ));
+        }
+        let mut operands = operands.into_iter();
+        let head = if self == Self::DisjointUnion {
+            Some(
+                operands
+                    .next()
+                    .ok_or(Error::Syntax("missing DisjointUnion class"))?,
+            )
+        } else {
+            None
+        };
+        let classes = operands.map(ClassExpression::named).collect();
+        match head {
+            Some(class) => Axiom::disjoint_union(class, classes),
+            None if self == Self::EquivalentClasses => Axiom::equivalent_classes(classes),
+            None => Axiom::disjoint_classes(classes),
+        }
+        .map_err(|_| Error::Syntax("at least two class list operands"))
+    }
+
+    fn check_operand_limit<E>(self, count: usize, limit: usize) -> Result<(), Error<E>> {
+        if self == Self::SubClassOf {
+            if count == 2 {
+                return Err(Error::Syntax("too many axiom operands"));
+            }
+        } else if count.saturating_sub(usize::from(self == Self::DisjointUnion)) == limit {
+            return Err(Error::ClassOperandLimit { limit });
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -94,8 +155,11 @@ impl<'a> Machine<'a> {
                     }
                     "Import" => (Phase::Import, Kind::Import(String::new())),
                     "Declaration" => (Phase::Axiom, Kind::Declaration(None)),
-                    "SubClassOf" => (Phase::Axiom, Kind::SubClassOf(Vec::new())),
-                    _ => return Err(Error::Unsupported("ontology member")),
+                    class_axiom => (
+                        Phase::Axiom,
+                        ClassAxiom::new_frame(class_axiom)
+                            .ok_or(Error::Unsupported("ontology member"))?,
+                    ),
                 };
                 if *phase > next {
                     return Err(Error::Syntax("out-of-order ontology member"));
@@ -116,14 +180,15 @@ impl<'a> Machine<'a> {
                 let iri = entity_iri(&mut attrs, &base, &self.prefixes)?;
                 Kind::Entity(Entity::new(kind, iri))
             }
-            Some(Kind::SubClassOf(operands)) if operands.len() < 2 => {
+            Some(Kind::Classes(form, operands)) => {
+                form.check_operand_limit(operands.len(), self.config.max_class_operands)?;
                 if local.as_ref() != "Class" {
-                    return Err(Error::Unsupported("SubClassOf class expression"));
+                    return Err(Error::Unsupported("class expression"));
                 }
                 let iri = entity_iri(&mut attrs, &base, &self.prefixes)?;
                 Kind::Entity(Entity::class(iri))
             }
-            Some(Kind::Declaration(_) | Kind::SubClassOf(_)) => {
+            Some(Kind::Declaration(_)) => {
                 return Err(Error::Syntax("too many axiom operands"));
             }
             Some(_) => return Err(Error::Syntax("unexpected nested element")),
@@ -159,19 +224,11 @@ impl<'a> Machine<'a> {
                 OntologyEvent::Axiom(Box::new(Axiom::declaration(entity)))
             }
             Kind::Declaration(None) => return Err(Error::Syntax("missing declaration operand")),
-            Kind::SubClassOf(operands) => {
-                let [sub, sup]: [Iri<String>; 2] = operands
-                    .try_into()
-                    .map_err(|_| Error::Syntax("SubClassOf requires two class operands"))?;
-                OntologyEvent::Axiom(Box::new(Axiom::sub_class_of(
-                    ClassExpression::named(sub),
-                    ClassExpression::named(sup),
-                )))
-            }
+            Kind::Classes(form, operands) => OntologyEvent::Axiom(Box::new(form.finish(operands)?)),
             Kind::Entity(entity) => {
                 match self.frames.last_mut().map(|frame| &mut frame.kind) {
                     Some(Kind::Declaration(slot)) => *slot = Some(entity),
-                    Some(Kind::SubClassOf(operands)) => operands.push(entity.iri().clone()),
+                    Some(Kind::Classes(_, operands)) => operands.push(entity.iri().clone()),
                     _ => return Err(Error::Syntax("entity outside axiom")),
                 }
                 return Ok(None);
