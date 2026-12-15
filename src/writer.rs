@@ -2,7 +2,8 @@ use std::{collections::BTreeSet, convert::Infallible, io, num::NonZeroUsize};
 
 use iri_rfc3987::{Iri, IriRef};
 use owl_structural_model::{
-    Axiom, ClassExpression, EntityKind, ObjectPropertyExpression, SubObjectPropertyExpression,
+    Axiom, ClassExpression, EntityKind, Individual, ObjectPropertyExpression,
+    SubObjectPropertyExpression,
 };
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
@@ -315,6 +316,34 @@ impl Encoder {
             }
             Axiom::ObjectPropertyDomain { .. } | Axiom::ObjectPropertyRange { .. } => {
                 Err(WriteError::Unsupported("complex class expression"))
+            }
+            Axiom::ClassAssertion {
+                class: ClassExpression::Named(class),
+                individual: Individual::Named(individual),
+                ..
+            } => {
+                self.append("<ClassAssertion>")?;
+                self.entity(EntityKind::Class, class)?;
+                self.entity(EntityKind::NamedIndividual, individual)?;
+                self.append("</ClassAssertion>\n")
+            }
+            Axiom::ObjectPropertyAssertion {
+                property,
+                source: Individual::Named(source),
+                target: Individual::Named(target),
+                ..
+            } => {
+                self.append("<ObjectPropertyAssertion>")?;
+                self.object_property(property)?;
+                self.entity(EntityKind::NamedIndividual, source)?;
+                self.entity(EntityKind::NamedIndividual, target)?;
+                self.append("</ObjectPropertyAssertion>\n")
+            }
+            Axiom::ClassAssertion { .. } => Err(WriteError::Unsupported(
+                "complex class expression or anonymous individual",
+            )),
+            Axiom::ObjectPropertyAssertion { .. } => {
+                Err(WriteError::Unsupported("anonymous individual"))
             }
             Axiom::FunctionalObjectProperty { property, .. }
             | Axiom::InverseFunctionalObjectProperty { property, .. }
