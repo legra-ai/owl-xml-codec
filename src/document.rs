@@ -41,6 +41,12 @@ enum Kind {
         property: Option<Iri<String>>,
         value: Option<AnnotationValue>,
     },
+    ValueRestriction {
+        property: Option<ObjectPropertyExpression>,
+        individual: Option<Iri<String>>,
+    },
+    SelfRestriction(Option<ObjectPropertyExpression>),
+    NamedIndividual(Iri<String>),
     AnnotationProperty(Iri<String>),
     AnnotationValue(AnnotationValue),
     TextValue(TextKind, String),
@@ -262,6 +268,18 @@ impl<'a> Machine<'a> {
                     class: None,
                     ..
                 })) => class_expression(local.as_ref(), &mut attrs, &base, &self.prefixes)?,
+                Some(Kind::ValueRestriction { property: None, .. })
+                | Some(Kind::SelfRestriction(None)) => {
+                    property_expression(local.as_ref(), &mut attrs, &base, &self.prefixes)?
+                }
+                Some(Kind::ValueRestriction {
+                    individual: None, ..
+                }) if local.as_ref() == "NamedIndividual" => {
+                    Kind::NamedIndividual(entity_iri(&mut attrs, &base, &self.prefixes)?)
+                }
+                Some(Kind::ValueRestriction { .. } | Kind::SelfRestriction(_)) => {
+                    return Err(Error::Syntax("invalid has-value or has-self operands"));
+                }
                 Some(Kind::Restriction { property: None, .. }) => {
                     property_expression(local.as_ref(), &mut attrs, &base, &self.prefixes)?
                 }
@@ -387,6 +405,36 @@ impl<'a> Machine<'a> {
             Kind::Declaration(None) => return Err(Error::Syntax("missing declaration operand")),
             Kind::Classes(form, operands) => OntologyEvent::Axiom(Box::new(form.finish(operands)?)),
             Kind::Properties(axiom) => OntologyEvent::Axiom(Box::new(axiom.finish()?)),
+            Kind::ValueRestriction {
+                property: Some(property),
+                individual: Some(individual),
+            } => {
+                self.push_class(ClassExpression::object_has_value(
+                    property,
+                    owl_structural_model::Individual::named(individual),
+                ))?;
+                return Ok(None);
+            }
+            Kind::SelfRestriction(Some(property)) => {
+                self.push_class(ClassExpression::object_has_self(property))?;
+                return Ok(None);
+            }
+            Kind::ValueRestriction { .. } | Kind::SelfRestriction(None) => {
+                return Err(Error::Syntax(
+                    "incomplete has-value or has-self restriction",
+                ));
+            }
+            Kind::NamedIndividual(individual) => {
+                let Some(Kind::ValueRestriction {
+                    individual: slot @ None,
+                    property: Some(_),
+                }) = self.frames.last_mut().map(|f| &mut f.kind)
+                else {
+                    return Err(Error::Syntax("unexpected individual"));
+                };
+                *slot = Some(individual);
+                return Ok(None);
+            }
             Kind::Restriction {
                 some,
                 property: Some(property),
@@ -522,6 +570,16 @@ impl<'a> Machine<'a> {
     fn push_property<E>(&mut self, property: ObjectPropertyExpression) -> Result<(), Error<E>> {
         match self.frames.last_mut().map(|frame| &mut frame.kind) {
             Some(Kind::Properties(axiom)) => axiom.push(property),
+            Some(
+                Kind::ValueRestriction {
+                    property: slot @ None,
+                    ..
+                }
+                | Kind::SelfRestriction(slot @ None),
+            ) => {
+                *slot = Some(property);
+                Ok(())
+            }
             Some(Kind::Restriction {
                 property: slot @ None,
                 ..
@@ -720,6 +778,11 @@ fn class_expression<E>(
         "Class" => Ok(Kind::Entity(Entity::class(entity_iri(
             attrs, base, prefixes,
         )?))),
+        "ObjectHasValue" => Ok(Kind::ValueRestriction {
+            property: None,
+            individual: None,
+        }),
+        "ObjectHasSelf" => Ok(Kind::SelfRestriction(None)),
         "ObjectSomeValuesFrom" | "ObjectAllValuesFrom" => Ok(Kind::Restriction {
             some: tag == "ObjectSomeValuesFrom",
             property: None,

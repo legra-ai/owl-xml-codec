@@ -375,6 +375,20 @@ impl Encoder {
                 self.append(name)?;
                 self.append(">")
             }
+            ClassExpression::ObjectHasValue {
+                property,
+                individual: owl_structural_model::Individual::Named(individual),
+            } => {
+                self.append("<ObjectHasValue>")?;
+                self.object_property(property)?;
+                self.entity(EntityKind::NamedIndividual, individual)?;
+                self.append("</ObjectHasValue>")
+            }
+            ClassExpression::ObjectHasSelf { property } => {
+                self.append("<ObjectHasSelf>")?;
+                self.object_property(property)?;
+                self.append("</ObjectHasSelf>")
+            }
             _ => Err(WriteError::Unsupported("class expression")),
         }
     }

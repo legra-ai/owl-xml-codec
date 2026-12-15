@@ -85,3 +85,34 @@ async fn malformed_restrictions_and_annotation_order_fail() {
         assert!(decoded(xml.as_bytes()).await.is_err());
     }
 }
+
+#[tokio::test]
+async fn has_value_and_self_restrictions_round_trip() {
+    for expression in [
+        ClassExpression::object_has_value(
+            ObjectPropertyExpression::inverse_of(iri("urn:p")),
+            owl_structural_model::Individual::named(iri("urn:i")),
+        ),
+        ClassExpression::object_has_self(ObjectPropertyExpression::named(iri("urn:p"))),
+    ] {
+        let axiom = Axiom::sub_class_of(ClassExpression::thing(), expression);
+        let mut w = OwlXmlWriter::new(
+            Vec::new(),
+            WriteLimits {
+                event_bytes: NonZeroUsize::new(4096).unwrap(),
+                prefixes: 0,
+            },
+        );
+        w.write_event(&OntologyEvent::Ontology(OntologyId::anonymous()))
+            .await
+            .unwrap();
+        w.write_event(&OntologyEvent::Axiom(Box::new(axiom.clone())))
+            .await
+            .unwrap();
+        w.finish().await.unwrap();
+        assert_eq!(
+            decoded(&w.into_inner()).await.unwrap()[1],
+            OntologyEvent::Axiom(Box::new(axiom))
+        );
+    }
+}
