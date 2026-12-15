@@ -24,6 +24,7 @@ pub struct Config {
     max_bytes: usize,
     max_event_bytes: usize,
     max_prefixes: usize,
+    max_class_operands: usize,
 }
 
 impl Config {
@@ -34,6 +35,7 @@ impl Config {
             max_bytes: max_bytes.get(),
             max_event_bytes: 64 * 1024,
             max_prefixes: 64,
+            max_class_operands: 1024,
         }
     }
 
@@ -45,6 +47,13 @@ impl Config {
     ) -> Self {
         self.max_event_bytes = max_event_bytes.get();
         self.max_prefixes = max_prefixes.get();
+        self
+    }
+
+    /// Set the maximum operands per n-ary class axiom list. The default
+    /// is 1024, and the distinguished DisjointUnion class is separate.
+    pub const fn with_class_operand_limit(mut self, limit: NonZeroUsize) -> Self {
+        self.max_class_operands = limit.get();
         self
     }
 }
@@ -73,6 +82,8 @@ pub enum Error<E> {
     ImportLimit { limit: usize },
     #[error("OWL/XML prefix table exceeds {limit} declarations")]
     PrefixLimit { limit: usize },
+    #[error("OWL/XML class axiom exceeds {limit} list operands")]
+    ClassOperandLimit { limit: usize },
     #[error("invalid OWL/XML: {0}")]
     Syntax(&'static str),
     #[error("unsupported OWL/XML construct: {0}")]

@@ -261,8 +261,39 @@ impl Encoder {
                 self.entity(EntityKind::Class, sup)?;
                 self.append("</SubClassOf>\n")
             }
+            Axiom::EquivalentClasses { classes, .. } => {
+                self.class_list("EquivalentClasses", None, classes.as_slice())
+            }
+            Axiom::DisjointClasses { classes, .. } => {
+                self.class_list("DisjointClasses", None, classes.as_slice())
+            }
+            Axiom::DisjointUnion { class, classes, .. } => {
+                self.class_list("DisjointUnion", Some(class), classes.as_slice())
+            }
             Axiom::SubClassOf { .. } => Err(WriteError::Unsupported("complex class expression")),
             _ => Err(WriteError::Unsupported("axiom type")),
         }
+    }
+    fn class_list(
+        &mut self,
+        tag: &str,
+        head: Option<&Iri<String>>,
+        classes: &[ClassExpression],
+    ) -> Result<(), WriteError> {
+        self.append("<")?;
+        self.append(tag)?;
+        self.append(">")?;
+        if let Some(head) = head {
+            self.entity(EntityKind::Class, head)?;
+        }
+        for class in classes {
+            let ClassExpression::Named(iri) = class else {
+                return Err(WriteError::Unsupported("complex class expression"));
+            };
+            self.entity(EntityKind::Class, iri)?;
+        }
+        self.append("</")?;
+        self.append(tag)?;
+        self.append(">\n")
     }
 }
