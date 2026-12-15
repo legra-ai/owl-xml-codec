@@ -1,4 +1,4 @@
-//! Bounded, asynchronous input for an OWL/XML document subset.
+//! Bounded, asynchronous input and output for an OWL/XML document subset.
 
 use std::num::NonZeroUsize;
 
@@ -10,8 +10,11 @@ use tokio::io::{AsyncRead, AsyncReadExt, BufReader};
 
 mod document;
 mod event_input;
+mod writer;
+
 use document::{Machine, check_text};
 use event_input::EventInput;
+pub use writer::{OwlXmlWriter, WriteError, WriteLimits};
 
 const READ_AHEAD: usize = 8192;
 
