@@ -5,7 +5,9 @@ Rust reader and writer for a subset of OWL/XML.
 The first reader streams a UTF-8 XML 1.0 subset over Tokio. It emits ontology
 identity, prefix declarations, import IRIs, all six entity declaration kinds,
 and named-class `SubClassOf`, `EquivalentClasses`, `DisjointClasses`, and
-`DisjointUnion` axioms through an awaited sink. IRIs follow inherited
+`DisjointUnion` axioms through an awaited sink. The seven unary
+object-property characteristic axioms accept named properties and
+`ObjectInverseOf` expressions. IRIs follow inherited
 `xml:base`, and abbreviated IRIs expand through that document's declarations.
 Imports are delivered to the caller for resolution.
 

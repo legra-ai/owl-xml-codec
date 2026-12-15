@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 
 use iri_rfc3987::{Iri, IriRef};
-use owl_structural_model::{Axiom, ClassExpression, Entity, EntityKind, OntologyId};
+use owl_structural_model::{
+    Axiom, ClassExpression, Entity, EntityKind, ObjectPropertyExpression, OntologyId,
+};
 use quick_xml::XmlVersion;
 use quick_xml::events::BytesStart;
 use quick_xml::name::{NamespaceResolver, ResolveResult};
@@ -23,6 +25,9 @@ enum Kind {
     Import(String),
     Declaration(Option<Entity>),
     Classes(ClassAxiom, Vec<Iri<String>>),
+    PropertyCharacteristic(PropertyAxiomBuilder, Option<ObjectPropertyExpression>),
+    InverseProperty(Option<Iri<String>>),
+    NamedProperty(Iri<String>),
     Entity(Entity),
 }
 
@@ -155,9 +160,10 @@ impl<'a> Machine<'a> {
                     }
                     "Import" => (Phase::Import, Kind::Import(String::new())),
                     "Declaration" => (Phase::Axiom, Kind::Declaration(None)),
-                    class_axiom => (
+                    member => (
                         Phase::Axiom,
-                        ClassAxiom::new_frame(class_axiom)
+                        ClassAxiom::new_frame(member)
+                            .or_else(|| property_characteristic(member))
                             .ok_or(Error::Unsupported("ontology member"))?,
                     ),
                 };
@@ -187,6 +193,22 @@ impl<'a> Machine<'a> {
                 }
                 let iri = entity_iri(&mut attrs, &base, &self.prefixes)?;
                 Kind::Entity(Entity::class(iri))
+            }
+            Some(Kind::PropertyCharacteristic(_, None)) if local.as_ref() == "ObjectInverseOf" => {
+                Kind::InverseProperty(None)
+            }
+            Some(Kind::PropertyCharacteristic(_, None) | Kind::InverseProperty(None))
+                if local.as_ref() == "ObjectProperty" =>
+            {
+                Kind::NamedProperty(entity_iri(&mut attrs, &base, &self.prefixes)?)
+            }
+            Some(Kind::PropertyCharacteristic(..)) if local.as_ref() == "Annotation" => {
+                return Err(Error::Unsupported("axiom annotation"));
+            }
+            Some(Kind::PropertyCharacteristic(..) | Kind::InverseProperty(_)) => {
+                return Err(Error::Syntax(
+                    "expected exactly one object property operand",
+                ));
             }
             Some(Kind::Declaration(_)) => {
                 return Err(Error::Syntax("too many axiom operands"));
@@ -225,6 +247,34 @@ impl<'a> Machine<'a> {
             }
             Kind::Declaration(None) => return Err(Error::Syntax("missing declaration operand")),
             Kind::Classes(form, operands) => OntologyEvent::Axiom(Box::new(form.finish(operands)?)),
+            Kind::PropertyCharacteristic(build, Some(property)) => {
+                OntologyEvent::Axiom(Box::new(build(property)))
+            }
+            Kind::PropertyCharacteristic(_, None) => {
+                return Err(Error::Syntax("missing object property expression"));
+            }
+            Kind::InverseProperty(Some(iri)) => {
+                let Some(Kind::PropertyCharacteristic(_, slot @ None)) =
+                    self.frames.last_mut().map(|frame| &mut frame.kind)
+                else {
+                    return Err(Error::Syntax("inverse outside object property expression"));
+                };
+                *slot = Some(ObjectPropertyExpression::inverse_of(iri));
+                return Ok(None);
+            }
+            Kind::InverseProperty(None) => {
+                return Err(Error::Syntax("missing named property in ObjectInverseOf"));
+            }
+            Kind::NamedProperty(iri) => {
+                match self.frames.last_mut().map(|frame| &mut frame.kind) {
+                    Some(Kind::PropertyCharacteristic(_, slot @ None)) => {
+                        *slot = Some(ObjectPropertyExpression::named(iri));
+                    }
+                    Some(Kind::InverseProperty(slot @ None)) => *slot = Some(iri),
+                    _ => return Err(Error::Syntax("unexpected named object property")),
+                }
+                return Ok(None);
+            }
             Kind::Entity(entity) => {
                 match self.frames.last_mut().map(|frame| &mut frame.kind) {
                     Some(Kind::Declaration(slot)) => *slot = Some(entity),
@@ -269,6 +319,22 @@ impl<'a> Machine<'a> {
         }
         Ok(())
     }
+}
+
+type PropertyAxiomBuilder = fn(ObjectPropertyExpression) -> Axiom;
+
+fn property_characteristic(tag: &str) -> Option<Kind> {
+    let build: PropertyAxiomBuilder = match tag {
+        "FunctionalObjectProperty" => Axiom::functional_object_property,
+        "InverseFunctionalObjectProperty" => Axiom::inverse_functional_object_property,
+        "ReflexiveObjectProperty" => Axiom::reflexive_object_property,
+        "IrreflexiveObjectProperty" => Axiom::irreflexive_object_property,
+        "SymmetricObjectProperty" => Axiom::symmetric_object_property,
+        "AsymmetricObjectProperty" => Axiom::asymmetric_object_property,
+        "TransitiveObjectProperty" => Axiom::transitive_object_property,
+        _ => return None,
+    };
+    Some(Kind::PropertyCharacteristic(build, None))
 }
 
 #[derive(Default)]
