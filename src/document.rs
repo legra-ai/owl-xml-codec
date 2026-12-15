@@ -196,6 +196,17 @@ impl<'a> Machine<'a> {
                 let iri = entity_iri(&mut attrs, &base, &self.prefixes)?;
                 Kind::Entity(Entity::class(iri))
             }
+            Some(Kind::Properties(PropertyAxiom::ClassRelation {
+                property: Some(_),
+                class: None,
+                ..
+            })) => {
+                if local.as_ref() != "Class" {
+                    return Err(Error::Unsupported("domain or range class expression"));
+                }
+                let iri = entity_iri(&mut attrs, &base, &self.prefixes)?;
+                Kind::Entity(Entity::class(iri))
+            }
             Some(Kind::Properties(axiom)) => {
                 let tag = local.as_ref();
                 if tag == "Annotation" {
@@ -298,6 +309,12 @@ impl<'a> Machine<'a> {
                 match self.frames.last_mut().map(|frame| &mut frame.kind) {
                     Some(Kind::Declaration(slot)) => *slot = Some(entity),
                     Some(Kind::Classes(_, operands)) => operands.push(entity.iri().clone()),
+                    Some(Kind::Properties(PropertyAxiom::ClassRelation {
+                        class: slot @ None,
+                        ..
+                    })) => {
+                        *slot = Some(entity.iri().clone());
+                    }
                     _ => return Err(Error::Syntax("entity outside axiom")),
                 }
                 return Ok(None);
@@ -354,6 +371,11 @@ impl<'a> Machine<'a> {
 type PropertyAxiomBuilder = fn(ObjectPropertyExpression) -> Axiom;
 
 enum PropertyAxiom {
+    ClassRelation {
+        is_domain: bool,
+        property: Option<ObjectPropertyExpression>,
+        class: Option<Iri<String>>,
+    },
     Characteristic(PropertyAxiomBuilder, Option<ObjectPropertyExpression>),
     InversePair([Option<ObjectPropertyExpression>; 2]),
     Subproperty(
@@ -375,6 +397,13 @@ impl PropertyAxiom {
             "SubObjectPropertyOf" => {
                 return Some(Kind::Properties(Self::Subproperty(None, None)));
             }
+            "ObjectPropertyDomain" | "ObjectPropertyRange" => {
+                return Some(Kind::Properties(Self::ClassRelation {
+                    is_domain: tag == "ObjectPropertyDomain",
+                    property: None,
+                    class: None,
+                }));
+            }
             "InverseObjectProperties" => {
                 return Some(Kind::Properties(Self::InversePair([None, None])));
             }
@@ -386,13 +415,18 @@ impl PropertyAxiom {
     fn accepts_operand(&self) -> bool {
         match self {
             Self::Characteristic(_, slot) => slot.is_none(),
+            Self::ClassRelation { property, .. } => property.is_none(),
             Self::InversePair([_, last]) | Self::Subproperty(_, last) => last.is_none(),
         }
     }
 
     fn push<E>(&mut self, property: ObjectPropertyExpression) -> Result<(), Error<E>> {
         match self {
-            Self::Characteristic(_, slot @ None)
+            Self::ClassRelation {
+                property: slot @ None,
+                ..
+            }
+            | Self::Characteristic(_, slot @ None)
             | Self::InversePair([slot @ None, _] | [_, slot @ None])
             | Self::Subproperty(Some(_), slot @ None) => {
                 *slot = Some(property);
@@ -407,6 +441,27 @@ impl PropertyAxiom {
 
     fn finish<E>(self) -> Result<Axiom, Error<E>> {
         match self {
+            Self::ClassRelation {
+                is_domain,
+                property: Some(property),
+                class: Some(class),
+            } => {
+                let annotations = AxiomAnnotations::empty();
+                if is_domain {
+                    Ok(Axiom::ObjectPropertyDomain {
+                        property,
+                        domain: ClassExpression::named(class),
+                        annotations,
+                    })
+                } else {
+                    Ok(Axiom::ObjectPropertyRange {
+                        property,
+                        range: ClassExpression::named(class),
+                        annotations,
+                    })
+                }
+            }
+            Self::ClassRelation { .. } => Err(Error::Syntax("expected a property and a class")),
             Self::Characteristic(build, Some(property)) => Ok(build(property)),
             Self::Subproperty(Some(sub), Some(sup)) => Ok(Axiom::sub_object_property_of(sub, sup)),
             Self::InversePair([Some(first), Some(second)]) => Ok(Axiom::InverseObjectProperties {
