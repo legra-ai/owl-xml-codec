@@ -79,6 +79,7 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
         let mut output = Encoder {
             bytes: Vec::new(),
             limit: self.limits.event_bytes.get(),
+            reserved: 0,
             blank_scope: self.blank_scope.clone(),
         };
         let next = match (&self.stage, event) {
@@ -179,12 +180,13 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
 struct Encoder {
     bytes: Vec<u8>,
     limit: usize,
+    reserved: usize,
     blank_scope: Option<Iri<String>>,
 }
 
 impl Encoder {
     fn check_size(&self, bytes: usize) -> Result<(), WriteError> {
-        if bytes > self.limit - self.bytes.len() {
+        if bytes > self.limit - self.reserved - self.bytes.len() {
             return Err(WriteError::EventLimit { limit: self.limit });
         }
         Ok(())
@@ -262,7 +264,8 @@ impl Encoder {
                 + 1;
             let mut annotation = Encoder {
                 bytes: Vec::new(),
-                limit: self.limit - self.bytes.len(),
+                limit: self.limit,
+                reserved: self.bytes.len(),
                 blank_scope: self.blank_scope.clone(),
             };
             for value in axiom.annotations().as_slice() {

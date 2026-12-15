@@ -1,0 +1,187 @@
+//! Literal identity, explicit blank-node authority and structural bounds.
+use iri_rfc3987::Iri;
+use owl_structural_model::{
+    Annotation, AnnotationValue, Axiom, AxiomAnnotations, BlankNodeId, Entity, OntologyId,
+    OwlLiteral,
+};
+use owl_xml_codec::{Config, Error, OntologyEvent, OwlXmlWriter, WriteError, WriteLimits, read};
+use rdf_structural_model::LanguageTag;
+use std::{convert::Infallible, num::NonZeroUsize};
+fn iri(s: &str) -> Iri<String> {
+    Iri::parse_owned(s.to_owned()).unwrap()
+}
+fn nz(n: usize) -> NonZeroUsize {
+    NonZeroUsize::new(n).unwrap()
+}
+fn config() -> Config {
+    Config::new(iri("urn:base"), nz(65536))
+}
+fn axiom(value: AnnotationValue) -> Axiom {
+    Axiom::declaration(Entity::class(iri("urn:C"))).with_annotations(AxiomAnnotations::new(vec![
+        Annotation::new(iri("urn:a"), value),
+    ]))
+}
+async fn events(xml: &[u8], cfg: &Config) -> Result<Vec<OntologyEvent>, Error<Infallible>> {
+    let mut v = Vec::new();
+    read(xml, cfg, async |e| {
+        v.push(e);
+        Ok(())
+    })
+    .await?;
+    Ok(v)
+}
+async fn encode(a: Axiom) -> Vec<u8> {
+    let mut w = OwlXmlWriter::new(
+        Vec::new(),
+        WriteLimits {
+            event_bytes: nz(65536),
+            prefixes: 0,
+        },
+    );
+    w.write_event(&OntologyEvent::Ontology(OntologyId::anonymous()))
+        .await
+        .unwrap();
+    w.write_event(&OntologyEvent::Axiom(Box::new(a)))
+        .await
+        .unwrap();
+    w.finish().await.unwrap();
+    w.into_inner()
+}
+#[tokio::test]
+async fn literal_lexical_metadata_and_blank_scope_survive() {
+    let scope = iri("urn:document:one");
+    for value in [
+        AnnotationValue::Literal(OwlLiteral::string("\r\n\t<&\"")),
+        AnnotationValue::Literal(
+            OwlLiteral::typed("01", iri("http://www.w3.org/2001/XMLSchema#integer")).unwrap(),
+        ),
+        AnnotationValue::Literal(OwlLiteral::language_tagged(
+            "\rbonjour",
+            LanguageTag::try_new("fr-CA".to_owned()).unwrap(),
+        )),
+        AnnotationValue::AnonymousIndividual(
+            BlankNodeId::try_new(scope.clone(), "a".to_owned()).unwrap(),
+        ),
+    ] {
+        let a = axiom(value);
+        let xml = encode(a.clone()).await;
+        assert_eq!(
+            events(&xml, &config().with_blank_node_scope(scope.clone()))
+                .await
+                .unwrap()[1],
+            OntologyEvent::Axiom(Box::new(a))
+        );
+    }
+}
+#[tokio::test]
+async fn malformed_annotation_values_fail_without_axiom_emission() {
+    for value in [
+        "<Literal xml:lang=\"\">x</Literal>",
+        "<Literal xml:lang=\"en\" datatypeIRI=\"urn:type\">x</Literal>",
+        "<Literal datatypeIRI=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#langString\">x</Literal>",
+        "<IRI>urn:v</IRI><IRI>urn:extra</IRI>",
+        "<AnonymousIndividual nodeID=\"a\"/>",
+    ] {
+        let xml = format!(
+            "<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\"><Declaration><Annotation><AnnotationProperty IRI=\"urn:a\"/>{value}</Annotation><Class IRI=\"urn:C\"/></Declaration></Ontology>"
+        );
+        let mut emitted = 0;
+        let result = read(xml.as_bytes(), &config(), async |e| {
+            if matches!(e, OntologyEvent::Axiom(_)) {
+                emitted += 1;
+            }
+            Ok::<_, Infallible>(())
+        })
+        .await;
+        assert!(result.is_err(), "{value}");
+        assert_eq!(emitted, 0);
+    }
+}
+#[tokio::test]
+async fn structure_limits_are_exact_and_fail_before_complete_input() {
+    let xml=b"<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\"><SubClassOf><Class IRI=\"urn:A\"/><ObjectSomeValuesFrom><ObjectProperty IRI=\"urn:p\"/><Class IRI=\"urn:B\"/></ObjectSomeValuesFrom></SubClassOf></Ontology>";
+    // Four simultaneous element frames, five axiom nodes including its wrapper.
+    assert!(
+        events(xml, &config().with_structure_limits(nz(4), nz(5)))
+            .await
+            .is_ok()
+    );
+    assert!(matches!(
+        events(xml, &config().with_structure_limits(nz(3), nz(5))).await,
+        Err(Error::StructureLimit("nesting depth"))
+    ));
+    assert!(matches!(
+        events(xml, &config().with_structure_limits(nz(4), nz(4))).await,
+        Err(Error::StructureLimit("axiom nodes"))
+    ));
+    let (mut tx, rx) = tokio::io::duplex(2048);
+    use tokio::io::AsyncWriteExt;
+    tx.write_all(&xml[..xml.len() - 25]).await.unwrap();
+    let result = read(
+        rx,
+        &config().with_structure_limits(nz(2), nz(5)),
+        async |_| Ok::<_, Infallible>(()),
+    )
+    .await;
+    assert!(matches!(result, Err(Error::StructureLimit(_))));
+    drop(tx);
+}
+#[tokio::test]
+async fn writer_event_budget_and_scope_failure_preserve_output_order() {
+    let first = axiom(AnnotationValue::AnonymousIndividual(
+        BlankNodeId::try_new(iri("urn:one"), "a".to_owned()).unwrap(),
+    ));
+    let second = axiom(AnnotationValue::AnonymousIndividual(
+        BlankNodeId::try_new(iri("urn:two"), "a".to_owned()).unwrap(),
+    ));
+    let mut w = OwlXmlWriter::new(
+        Vec::new(),
+        WriteLimits {
+            event_bytes: nz(4096),
+            prefixes: 0,
+        },
+    );
+    w.write_event(&OntologyEvent::Ontology(OntologyId::anonymous()))
+        .await
+        .unwrap();
+    w.write_event(&OntologyEvent::Axiom(Box::new(first)))
+        .await
+        .unwrap();
+    assert!(matches!(
+        w.write_event(&OntologyEvent::Axiom(Box::new(second))).await,
+        Err(WriteError::Unsupported(_))
+    ));
+    w.finish().await.unwrap();
+    assert_eq!(
+        events(
+            &w.into_inner(),
+            &config().with_blank_node_scope(iri("urn:one"))
+        )
+        .await
+        .unwrap()
+        .len(),
+        2
+    );
+    let mut w = OwlXmlWriter::new(
+        Vec::new(),
+        WriteLimits {
+            event_bytes: nz(100),
+            prefixes: 0,
+        },
+    );
+    w.write_event(&OntologyEvent::Ontology(OntologyId::anonymous()))
+        .await
+        .unwrap();
+    assert!(matches!(
+        w.write_event(&OntologyEvent::Axiom(Box::new(axiom(
+            AnnotationValue::Literal(OwlLiteral::string("x".repeat(100)))
+        ))))
+        .await,
+        Err(WriteError::EventLimit { limit: 100 })
+    ));
+    w.write_event(&OntologyEvent::Import(iri("urn:i")))
+        .await
+        .unwrap();
+    w.finish().await.unwrap();
+    assert_eq!(events(&w.into_inner(), &config()).await.unwrap().len(), 2);
+}
