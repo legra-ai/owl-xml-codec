@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use iri_rfc3987::{Iri, IriRef};
 use owl_structural_model::{
-    Axiom, AxiomAnnotations, ClassExpression, Entity, EntityKind, ObjectPropertyExpression,
-    OntologyId, SubObjectPropertyExpression, UnorderedPair,
+    Axiom, AxiomAnnotations, ClassExpression, Entity, EntityKind, ObjectPropertyChain,
+    ObjectPropertyExpression, OntologyId, SubObjectPropertyExpression, UnorderedPair,
 };
 use quick_xml::XmlVersion;
 use quick_xml::events::BytesStart;
@@ -27,6 +27,7 @@ enum Kind {
     Declaration(Option<Entity>),
     Classes(ClassAxiom, Vec<Iri<String>>),
     Properties(PropertyAxiom),
+    PropertyChain(Vec<ObjectPropertyExpression>),
     InverseProperty(Option<Iri<String>>),
     NamedProperty(Iri<String>),
     Entity(Entity),
@@ -200,19 +201,24 @@ impl<'a> Machine<'a> {
                 if tag == "Annotation" {
                     return Err(Error::Unsupported("axiom annotation"));
                 }
-                if tag == "ObjectPropertyChain" && axiom.expects_subproperty() {
-                    return Err(Error::Unsupported("object property chain"));
-                }
-                if axiom.next_slot().is_none() {
+                if !axiom.accepts_operand() {
                     return Err(Error::Syntax("too many object property operands"));
                 }
                 match tag {
-                    "ObjectInverseOf" => Kind::InverseProperty(None),
-                    "ObjectProperty" => {
-                        Kind::NamedProperty(entity_iri(&mut attrs, &base, &self.prefixes)?)
+                    "ObjectPropertyChain"
+                        if matches!(axiom, PropertyAxiom::Subproperty(None, None)) =>
+                    {
+                        Kind::PropertyChain(Vec::new())
                     }
-                    _ => return Err(Error::Syntax("expected object property expression")),
+                    _ => property_expression(tag, &mut attrs, &base, &self.prefixes)?,
                 }
+            }
+            Some(Kind::PropertyChain(members)) => {
+                let limit = self.config.max_property_chain;
+                if members.len() == limit {
+                    return Err(Error::PropertyChainLimit { limit });
+                }
+                property_expression(local.as_ref(), &mut attrs, &base, &self.prefixes)?
             }
             Some(Kind::InverseProperty(None)) if local.as_ref() == "ObjectProperty" => {
                 Kind::NamedProperty(entity_iri(&mut attrs, &base, &self.prefixes)?)
@@ -258,25 +264,33 @@ impl<'a> Machine<'a> {
             Kind::Declaration(None) => return Err(Error::Syntax("missing declaration operand")),
             Kind::Classes(form, operands) => OntologyEvent::Axiom(Box::new(form.finish(operands)?)),
             Kind::Properties(axiom) => OntologyEvent::Axiom(Box::new(axiom.finish()?)),
-            Kind::InverseProperty(Some(iri)) => {
-                let Some(Kind::Properties(axiom)) =
+            Kind::PropertyChain(members) => {
+                let chain = ObjectPropertyChain::try_new(members)
+                    .map_err(|_| Error::Syntax("at least two object property chain members"))?;
+                let Some(Kind::Properties(PropertyAxiom::Subproperty(slot @ None, None))) =
                     self.frames.last_mut().map(|frame| &mut frame.kind)
                 else {
-                    return Err(Error::Syntax("inverse outside object property expression"));
+                    return Err(Error::Syntax(
+                        "object property chain outside subproperty operand",
+                    ));
                 };
-                axiom.push(ObjectPropertyExpression::inverse_of(iri))?;
+                *slot = Some(SubObjectPropertyExpression::Chain(chain));
+                return Ok(None);
+            }
+            Kind::InverseProperty(Some(iri)) => {
+                self.push_property(ObjectPropertyExpression::inverse_of(iri))?;
                 return Ok(None);
             }
             Kind::InverseProperty(None) => {
                 return Err(Error::Syntax("missing named property in ObjectInverseOf"));
             }
             Kind::NamedProperty(iri) => {
-                match self.frames.last_mut().map(|frame| &mut frame.kind) {
-                    Some(Kind::Properties(axiom)) => {
-                        axiom.push(ObjectPropertyExpression::named(iri))?;
-                    }
-                    Some(Kind::InverseProperty(slot @ None)) => *slot = Some(iri),
-                    _ => return Err(Error::Syntax("unexpected named object property")),
+                if let Some(Kind::InverseProperty(slot @ None)) =
+                    self.frames.last_mut().map(|frame| &mut frame.kind)
+                {
+                    *slot = Some(iri);
+                } else {
+                    self.push_property(ObjectPropertyExpression::named(iri))?;
                 }
                 return Ok(None);
             }
@@ -290,6 +304,17 @@ impl<'a> Machine<'a> {
             }
         };
         Ok(Some(event))
+    }
+
+    fn push_property<E>(&mut self, property: ObjectPropertyExpression) -> Result<(), Error<E>> {
+        match self.frames.last_mut().map(|frame| &mut frame.kind) {
+            Some(Kind::Properties(axiom)) => axiom.push(property),
+            Some(Kind::PropertyChain(members)) => {
+                members.push(property);
+                Ok(())
+            }
+            _ => Err(Error::Syntax("unexpected object property expression")),
+        }
     }
 
     pub(crate) fn in_import(&self) -> bool {
@@ -328,14 +353,13 @@ impl<'a> Machine<'a> {
 
 type PropertyAxiomBuilder = fn(ObjectPropertyExpression) -> Axiom;
 
-enum PropertyPair {
-    Subproperty,
-    Inverse,
-}
-
 enum PropertyAxiom {
-    Characteristic(PropertyAxiomBuilder, [Option<ObjectPropertyExpression>; 1]),
-    Pair(PropertyPair, [Option<ObjectPropertyExpression>; 2]),
+    Characteristic(PropertyAxiomBuilder, Option<ObjectPropertyExpression>),
+    InversePair([Option<ObjectPropertyExpression>; 2]),
+    Subproperty(
+        Option<SubObjectPropertyExpression>,
+        Option<ObjectPropertyExpression>,
+    ),
 }
 
 impl PropertyAxiom {
@@ -349,56 +373,61 @@ impl PropertyAxiom {
             "AsymmetricObjectProperty" => Axiom::asymmetric_object_property,
             "TransitiveObjectProperty" => Axiom::transitive_object_property,
             "SubObjectPropertyOf" => {
-                return Some(Kind::Properties(Self::Pair(
-                    PropertyPair::Subproperty,
-                    [None, None],
-                )));
+                return Some(Kind::Properties(Self::Subproperty(None, None)));
             }
             "InverseObjectProperties" => {
-                return Some(Kind::Properties(Self::Pair(
-                    PropertyPair::Inverse,
-                    [None, None],
-                )));
+                return Some(Kind::Properties(Self::InversePair([None, None])));
             }
             _ => return None,
         };
-        Some(Kind::Properties(Self::Characteristic(build, [None])))
+        Some(Kind::Properties(Self::Characteristic(build, None)))
     }
 
-    fn expects_subproperty(&self) -> bool {
-        matches!(self, Self::Pair(PropertyPair::Subproperty, [None, None]))
-    }
-
-    fn next_slot(&mut self) -> Option<&mut Option<ObjectPropertyExpression>> {
-        let slots: &mut [_] = match self {
-            Self::Characteristic(_, slots) => slots,
-            Self::Pair(_, slots) => slots,
-        };
-        slots.iter_mut().find(|slot| slot.is_none())
+    fn accepts_operand(&self) -> bool {
+        match self {
+            Self::Characteristic(_, slot) => slot.is_none(),
+            Self::InversePair([_, last]) | Self::Subproperty(_, last) => last.is_none(),
+        }
     }
 
     fn push<E>(&mut self, property: ObjectPropertyExpression) -> Result<(), Error<E>> {
-        let slot = self
-            .next_slot()
-            .ok_or(Error::Syntax("too many object property operands"))?;
-        *slot = Some(property);
+        match self {
+            Self::Characteristic(_, slot @ None)
+            | Self::InversePair([slot @ None, _] | [_, slot @ None])
+            | Self::Subproperty(Some(_), slot @ None) => {
+                *slot = Some(property);
+            }
+            Self::Subproperty(slot @ None, None) => {
+                *slot = Some(SubObjectPropertyExpression::Property(property));
+            }
+            _ => return Err(Error::Syntax("too many object property operands")),
+        }
         Ok(())
     }
 
     fn finish<E>(self) -> Result<Axiom, Error<E>> {
         match self {
-            Self::Characteristic(build, [Some(property)]) => Ok(build(property)),
-            Self::Pair(PropertyPair::Subproperty, [Some(sub), Some(sup)]) => Ok(
-                Axiom::sub_object_property_of(SubObjectPropertyExpression::Property(sub), sup),
-            ),
-            Self::Pair(PropertyPair::Inverse, [Some(first), Some(second)]) => {
-                Ok(Axiom::InverseObjectProperties {
-                    properties: UnorderedPair::new(first, second),
-                    annotations: AxiomAnnotations::empty(),
-                })
-            }
+            Self::Characteristic(build, Some(property)) => Ok(build(property)),
+            Self::Subproperty(Some(sub), Some(sup)) => Ok(Axiom::sub_object_property_of(sub, sup)),
+            Self::InversePair([Some(first), Some(second)]) => Ok(Axiom::InverseObjectProperties {
+                properties: UnorderedPair::new(first, second),
+                annotations: AxiomAnnotations::empty(),
+            }),
             _ => Err(Error::Syntax("missing object property operand")),
         }
+    }
+}
+
+fn property_expression<E>(
+    tag: &str,
+    attrs: &mut Attributes,
+    base: &Iri<String>,
+    prefixes: &BTreeMap<String, Iri<String>>,
+) -> Result<Kind, Error<E>> {
+    match tag {
+        "ObjectInverseOf" => Ok(Kind::InverseProperty(None)),
+        "ObjectProperty" => entity_iri(attrs, base, prefixes).map(Kind::NamedProperty),
+        _ => Err(Error::Syntax("expected object property expression")),
     }
 }
 

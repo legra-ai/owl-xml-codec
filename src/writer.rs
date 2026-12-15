@@ -277,8 +277,18 @@ impl Encoder {
                 super_property: sup,
                 ..
             } => self.property_axiom("SubObjectPropertyOf", [sub, sup]),
-            Axiom::SubObjectPropertyOf { .. } => {
-                Err(WriteError::Unsupported("object property chain"))
+            Axiom::SubObjectPropertyOf {
+                sub_property: SubObjectPropertyExpression::Chain(chain),
+                super_property,
+                ..
+            } => {
+                self.append("<SubObjectPropertyOf><ObjectPropertyChain>")?;
+                for member in chain.as_slice() {
+                    self.object_property(member)?;
+                }
+                self.append("</ObjectPropertyChain>")?;
+                self.object_property(super_property)?;
+                self.append("</SubObjectPropertyOf>\n")
             }
             Axiom::InverseObjectProperties { properties, .. } => {
                 self.property_axiom("InverseObjectProperties", properties.as_slice())
@@ -305,20 +315,22 @@ impl Encoder {
         self.append(tag)?;
         self.append(">")?;
         for property in properties {
-            match property {
-                ObjectPropertyExpression::Named(iri) => {
-                    self.entity(EntityKind::ObjectProperty, iri)?
-                }
-                ObjectPropertyExpression::InverseOf(iri) => {
-                    self.append("<ObjectInverseOf>")?;
-                    self.entity(EntityKind::ObjectProperty, iri)?;
-                    self.append("</ObjectInverseOf>")?;
-                }
-            }
+            self.object_property(property)?;
         }
         self.append("</")?;
         self.append(tag)?;
         self.append(">\n")
+    }
+
+    fn object_property(&mut self, property: &ObjectPropertyExpression) -> Result<(), WriteError> {
+        match property {
+            ObjectPropertyExpression::Named(iri) => self.entity(EntityKind::ObjectProperty, iri),
+            ObjectPropertyExpression::InverseOf(iri) => {
+                self.append("<ObjectInverseOf>")?;
+                self.entity(EntityKind::ObjectProperty, iri)?;
+                self.append("</ObjectInverseOf>")
+            }
+        }
     }
 
     fn class_list(
