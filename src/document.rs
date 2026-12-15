@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use iri_rfc3987::{Iri, IriRef};
 use owl_structural_model::{
     Annotation, AnnotationValue, Axiom, AxiomAnnotations, BlankNodeId, ClassExpression, Entity,
-    EntityKind, ObjectPropertyChain, ObjectPropertyExpression, OntologyId, OwlLiteral,
+    EntityKind, Individual, ObjectPropertyChain, ObjectPropertyExpression, OntologyId, OwlLiteral,
     SubObjectPropertyExpression, UnorderedPair,
 };
 use quick_xml::XmlVersion;
@@ -50,6 +50,7 @@ enum Kind {
     AnnotationProperty(Iri<String>),
     AnnotationValue(AnnotationValue),
     TextValue(TextKind, String),
+    ClassAssertion(Option<Iri<String>>, Option<Iri<String>>),
     Properties(PropertyAxiom),
     PropertyChain(Vec<ObjectPropertyExpression>),
     InverseProperty(Option<Iri<String>>),
@@ -233,6 +234,7 @@ impl<'a> Machine<'a> {
                         }
                         "Import" => (Phase::Import, Kind::Import(String::new())),
                         "Declaration" => (Phase::Axiom, Kind::Declaration(None)),
+                        "ClassAssertion" => (Phase::Axiom, Kind::ClassAssertion(None, None)),
                         member => (
                             Phase::Axiom,
                             ClassAxiom::new_frame(member)
@@ -258,6 +260,22 @@ impl<'a> Machine<'a> {
                     };
                     let iri = entity_iri(&mut attrs, &base, &self.prefixes)?;
                     Kind::Entity(Entity::new(kind, iri))
+                }
+                Some(Kind::ClassAssertion(None, None)) if local.as_ref() == "Class" => {
+                    Kind::Entity(Entity::class(entity_iri(
+                        &mut attrs,
+                        &base,
+                        &self.prefixes,
+                    )?))
+                }
+                Some(
+                    Kind::ClassAssertion(Some(_), None)
+                    | Kind::Properties(PropertyAxiom::Assertion(Some(_), [_, None])),
+                ) => {
+                    if local.as_ref() != "NamedIndividual" {
+                        return Err(Error::Unsupported("anonymous individual"));
+                    }
+                    Kind::NamedIndividual(entity_iri(&mut attrs, &base, &self.prefixes)?)
                 }
                 Some(Kind::Classes(form, operands)) => {
                     form.check_operand_limit(operands.len(), self.config.max_class_operands)?;
@@ -408,6 +426,34 @@ impl<'a> Machine<'a> {
             }
             Kind::Declaration(None) => return Err(Error::Syntax("missing declaration operand")),
             Kind::Classes(form, operands) => OntologyEvent::Axiom(Box::new(form.finish(operands)?)),
+            Kind::ClassAssertion(Some(class), Some(individual)) => {
+                OntologyEvent::Axiom(Box::new(Axiom::class_assertion(
+                    ClassExpression::named(class),
+                    Individual::Named(individual),
+                )))
+            }
+            Kind::ClassAssertion(..) => {
+                return Err(Error::Syntax(
+                    "class assertion needs a class and a named individual",
+                ));
+            }
+            Kind::NamedIndividual(iri) => {
+                match self.frames.last_mut().map(|frame| &mut frame.kind) {
+                    Some(Kind::ValueRestriction {
+                        individual: slot @ None,
+                        property: Some(_),
+                    })
+                    | Some(Kind::ClassAssertion(Some(_), slot @ None))
+                    | Some(Kind::Properties(PropertyAxiom::Assertion(
+                        Some(_),
+                        [slot @ None, _] | [_, slot @ None],
+                    ))) => {
+                        *slot = Some(iri);
+                    }
+                    _ => return Err(Error::Syntax("unexpected named individual")),
+                }
+                return Ok(None);
+            }
             Kind::Properties(axiom) => OntologyEvent::Axiom(Box::new(axiom.finish()?)),
             Kind::ValueRestriction {
                 property: Some(property),
@@ -427,17 +473,6 @@ impl<'a> Machine<'a> {
                 return Err(Error::Syntax(
                     "incomplete has-value or has-self restriction",
                 ));
-            }
-            Kind::NamedIndividual(individual) => {
-                let Some(Kind::ValueRestriction {
-                    individual: slot @ None,
-                    property: Some(_),
-                }) = self.frames.last_mut().map(|f| &mut f.kind)
-                else {
-                    return Err(Error::Syntax("unexpected individual"));
-                };
-                *slot = Some(individual);
-                return Ok(None);
             }
             Kind::Restriction {
                 some,
@@ -552,6 +587,9 @@ impl<'a> Machine<'a> {
                         property: Some(_),
                         ..
                     }) => *slot = Some(ClassExpression::named(entity.iri().clone())),
+                    Some(Kind::ClassAssertion(slot @ None, None)) => {
+                        *slot = Some(entity.iri().clone())
+                    }
                     Some(Kind::Properties(PropertyAxiom::ClassRelation {
                         class: slot @ None,
                         ..
@@ -670,6 +708,7 @@ impl<'a> Machine<'a> {
 type PropertyAxiomBuilder = fn(ObjectPropertyExpression) -> Axiom;
 
 enum PropertyAxiom {
+    Assertion(Option<ObjectPropertyExpression>, [Option<Iri<String>>; 2]),
     ClassRelation {
         is_domain: bool,
         property: Option<ObjectPropertyExpression>,
@@ -703,6 +742,9 @@ impl PropertyAxiom {
                     class: None,
                 }));
             }
+            "ObjectPropertyAssertion" => {
+                return Some(Kind::Properties(Self::Assertion(None, [None, None])));
+            }
             "InverseObjectProperties" => {
                 return Some(Kind::Properties(Self::InversePair([None, None])));
             }
@@ -713,6 +755,7 @@ impl PropertyAxiom {
 
     fn accepts_operand(&self) -> bool {
         match self {
+            Self::Assertion(property, _) => property.is_none(),
             Self::Characteristic(_, slot) => slot.is_none(),
             Self::ClassRelation { property, .. } => property.is_none(),
             Self::InversePair([_, last]) | Self::Subproperty(_, last) => last.is_none(),
@@ -725,6 +768,7 @@ impl PropertyAxiom {
                 property: slot @ None,
                 ..
             }
+            | Self::Assertion(slot @ None, [None, None])
             | Self::Characteristic(_, slot @ None)
             | Self::InversePair([slot @ None, _] | [_, slot @ None])
             | Self::Subproperty(Some(_), slot @ None) => {
@@ -761,6 +805,16 @@ impl PropertyAxiom {
                 }
             }
             Self::ClassRelation { .. } => Err(Error::Syntax("expected a property and a class")),
+            Self::Assertion(Some(property), [Some(source), Some(target)]) => {
+                Ok(Axiom::object_property_assertion(
+                    property,
+                    Individual::Named(source),
+                    Individual::Named(target),
+                ))
+            }
+            Self::Assertion(..) => Err(Error::Syntax(
+                "object property assertion needs a property and two named individuals",
+            )),
             Self::Characteristic(build, Some(property)) => Ok(build(property)),
             Self::Subproperty(Some(sub), Some(sup)) => Ok(Axiom::sub_object_property_of(sub, sup)),
             Self::InversePair([Some(first), Some(second)]) => Ok(Axiom::InverseObjectProperties {
