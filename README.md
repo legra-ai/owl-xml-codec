@@ -8,8 +8,10 @@ and named-class `SubClassOf`, `EquivalentClasses`, `DisjointClasses`, and
 `DisjointUnion` axioms through an awaited sink. The seven unary
 object-property characteristic axioms accept named properties and
 `ObjectInverseOf` expressions. `SubObjectPropertyOf` and
-`InverseObjectProperties` support those same operands. Property chains
-remain unsupported. IRIs follow inherited
+`InverseObjectProperties` support those same operands. `SubObjectPropertyOf` also accepts ordered
+`ObjectPropertyChain` operands with named or inverse members. Reading a chain
+defaults to at most 1024 members, configurable with
+`with_property_chain_limit`. IRIs follow inherited
 `xml:base`, and abbreviated IRIs expand through that document's declarations.
 Imports are delivered to the caller for resolution.
 

@@ -25,6 +25,7 @@ pub struct Config {
     max_event_bytes: usize,
     max_prefixes: usize,
     max_class_operands: usize,
+    max_property_chain: usize,
 }
 
 impl Config {
@@ -36,6 +37,7 @@ impl Config {
             max_event_bytes: 64 * 1024,
             max_prefixes: 64,
             max_class_operands: 1024,
+            max_property_chain: 1024,
         }
     }
 
@@ -54,6 +56,13 @@ impl Config {
     /// is 1024, and the distinguished DisjointUnion class is separate.
     pub const fn with_class_operand_limit(mut self, limit: NonZeroUsize) -> Self {
         self.max_class_operands = limit.get();
+        self
+    }
+
+    /// Set the maximum number of members in one object property chain.
+    /// The default is 1024.
+    pub const fn with_property_chain_limit(mut self, limit: NonZeroUsize) -> Self {
+        self.max_property_chain = limit.get();
         self
     }
 }
@@ -84,6 +93,8 @@ pub enum Error<E> {
     PrefixLimit { limit: usize },
     #[error("OWL/XML class axiom exceeds {limit} list operands")]
     ClassOperandLimit { limit: usize },
+    #[error("OWL/XML object property chain exceeds {limit} members")]
+    PropertyChainLimit { limit: usize },
     #[error("invalid OWL/XML: {0}")]
     Syntax(&'static str),
     #[error("unsupported OWL/XML construct: {0}")]
