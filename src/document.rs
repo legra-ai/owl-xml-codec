@@ -57,7 +57,7 @@ enum Kind {
     AnnotationRelation(AnnotationRelation, [Option<Iri<String>>; 2]),
     ValueRestriction {
         property: Option<ObjectPropertyExpression>,
-        individual: Option<Iri<String>>,
+        individual: Option<Individual>,
     },
     SelfRestriction(Option<ObjectPropertyExpression>),
     DataValueRestriction(Option<Iri<String>>, Option<Box<OwlLiteral>>),
@@ -71,11 +71,11 @@ enum Kind {
         properties: Vec<Iri<String>>,
         range: Option<Box<DataRange>>,
     },
-    NamedIndividual(Iri<String>),
+    Individual(Individual),
     DataAssertion(
         bool,
         Option<Iri<String>>,
-        Option<Iri<String>>,
+        Option<Individual>,
         Option<Box<OwlLiteral>>,
     ),
     DataPropertyDomain(Option<Iri<String>>, Option<ClassExpression>),
@@ -98,7 +98,7 @@ enum Kind {
     AnnotationProperty(Iri<String>),
     AnnotationValue(AnnotationValue),
     TextValue(TextKind, String),
-    ClassAssertion(Option<ClassExpression>, Option<Iri<String>>),
+    ClassAssertion(Option<ClassExpression>, Option<Individual>),
     ObjectEnumeration(Vec<Individual>),
     Properties(PropertyAxiom),
     PropertyChain(Vec<ObjectPropertyExpression>),
@@ -432,15 +432,13 @@ impl<'a> Machine<'a> {
                     if members.len() == 1024 {
                         return Err(Error::IndividualOperandLimit { limit: 1024 });
                     }
-                    match local.as_ref() {
-                        "NamedIndividual" => {
-                            Kind::NamedIndividual(entity_iri(&mut attrs, &base, &self.prefixes)?)
-                        }
-                        "AnonymousIndividual" => {
-                            return Err(Error::Unsupported("anonymous individual"));
-                        }
-                        _ => return Err(Error::Syntax("expected named individual")),
-                    }
+                    individual_frame(
+                        local.as_ref(),
+                        &mut attrs,
+                        &base,
+                        &self.prefixes,
+                        self.config.blank_node_scope.as_ref(),
+                    )?
                 }
                 Some(Kind::DataAssertion(_, None, None, None))
                     if local.as_ref() == "DataProperty" =>
@@ -450,11 +448,13 @@ impl<'a> Machine<'a> {
                         entity_iri(&mut attrs, &base, &self.prefixes)?,
                     ))
                 }
-                Some(Kind::DataAssertion(_, Some(_), None, None))
-                    if local.as_ref() == "NamedIndividual" =>
-                {
-                    Kind::NamedIndividual(entity_iri(&mut attrs, &base, &self.prefixes)?)
-                }
+                Some(Kind::DataAssertion(_, Some(_), None, None)) => individual_frame(
+                    local.as_ref(),
+                    &mut attrs,
+                    &base,
+                    &self.prefixes,
+                    self.config.blank_node_scope.as_ref(),
+                )?,
                 Some(Kind::DataAssertion(_, Some(_), Some(_), None))
                     if local.as_ref() == "Literal" =>
                 {
@@ -462,7 +462,7 @@ impl<'a> Machine<'a> {
                 }
                 Some(Kind::DataAssertion(..)) => {
                     return Err(Error::Syntax(
-                        "expected data property, named individual, and literal",
+                        "expected data property, individual, and literal",
                     ));
                 }
                 Some(Kind::DataRelation(form, operands)) => {
@@ -608,24 +608,21 @@ impl<'a> Machine<'a> {
                 Some(Kind::DataPropertyDomain(..) | Kind::FunctionalDataProperty(..)) => {
                     return Err(Error::Syntax("invalid data property axiom operand"));
                 }
-                Some(Kind::ObjectEnumeration(_)) => match local.as_ref() {
-                    "NamedIndividual" => {
-                        Kind::NamedIndividual(entity_iri(&mut attrs, &base, &self.prefixes)?)
-                    }
-                    "AnonymousIndividual" => {
-                        return Err(Error::Unsupported("anonymous individual"));
-                    }
-                    _ => return Err(Error::Syntax("expected ObjectOneOf individual")),
-                },
                 Some(
-                    Kind::ClassAssertion(Some(_), None)
-                    | Kind::Properties(PropertyAxiom::Assertion(_, Some(_), [_, None])),
-                ) => {
-                    if local.as_ref() != "NamedIndividual" {
-                        return Err(Error::Unsupported("anonymous individual"));
-                    }
-                    Kind::NamedIndividual(entity_iri(&mut attrs, &base, &self.prefixes)?)
-                }
+                    Kind::ObjectEnumeration(_)
+                    | Kind::ClassAssertion(Some(_), None)
+                    | Kind::Properties(PropertyAxiom::Assertion(_, Some(_), [_, None]))
+                    | Kind::ValueRestriction {
+                        property: Some(_),
+                        individual: None,
+                    },
+                ) => individual_frame(
+                    local.as_ref(),
+                    &mut attrs,
+                    &base,
+                    &self.prefixes,
+                    self.config.blank_node_scope.as_ref(),
+                )?,
                 Some(Kind::Key { class: None, .. }) => match local.as_ref() {
                     "ObjectProperty" | "ObjectInverseOf" | "DataProperty" => {
                         return Err(Error::Syntax("HasKey starts with a class expression"));
@@ -660,11 +657,6 @@ impl<'a> Machine<'a> {
                 Some(Kind::ValueRestriction { property: None, .. })
                 | Some(Kind::SelfRestriction(None)) => {
                     property_expression(local.as_ref(), &mut attrs, &base, &self.prefixes)?
-                }
-                Some(Kind::ValueRestriction {
-                    individual: None, ..
-                }) if local.as_ref() == "NamedIndividual" => {
-                    Kind::NamedIndividual(entity_iri(&mut attrs, &base, &self.prefixes)?)
                 }
                 Some(Kind::ValueRestriction { .. } | Kind::SelfRestriction(_)) => {
                     return Err(Error::Syntax("invalid has-value or has-self operands"));
@@ -833,7 +825,6 @@ impl<'a> Machine<'a> {
                 return Ok(None);
             }
             Kind::DataAssertion(negative, Some(property), Some(source), Some(value)) => {
-                let source = Individual::Named(source);
                 let annotations = AxiomAnnotations::empty();
                 let axiom = if negative {
                     Axiom::NegativeDataPropertyAssertion {
@@ -989,12 +980,12 @@ impl<'a> Machine<'a> {
                 self.push_class(class)?;
                 return Ok(None);
             }
-            Kind::ClassAssertion(Some(class), Some(individual)) => OntologyEvent::Axiom(Box::new(
-                Axiom::class_assertion(class, Individual::Named(individual)),
-            )),
+            Kind::ClassAssertion(Some(class), Some(individual)) => {
+                OntologyEvent::Axiom(Box::new(Axiom::class_assertion(class, individual)))
+            }
             Kind::ClassAssertion(..) => {
                 return Err(Error::Syntax(
-                    "class assertion needs a class and a named individual",
+                    "class assertion needs a class and an individual",
                 ));
             }
             Kind::IndividualRelation { same, members } => {
@@ -1006,7 +997,7 @@ impl<'a> Machine<'a> {
                 .map_err(|_| Error::Syntax("at least two individuals"))?;
                 OntologyEvent::Axiom(Box::new(axiom))
             }
-            Kind::NamedIndividual(iri) => {
+            Kind::Individual(individual) => {
                 match self.frames.last_mut().map(|frame| &mut frame.kind) {
                     Some(Kind::ValueRestriction {
                         individual: slot @ None,
@@ -1018,13 +1009,15 @@ impl<'a> Machine<'a> {
                         Some(_),
                         [slot @ None, _] | [_, slot @ None],
                     ))) => {
-                        *slot = Some(iri);
+                        *slot = Some(individual);
                     }
                     Some(
                         Kind::IndividualRelation { members, .. } | Kind::ObjectEnumeration(members),
-                    ) => members.push(Individual::Named(iri)),
-                    Some(Kind::DataAssertion(_, Some(_), slot @ None, None)) => *slot = Some(iri),
-                    _ => return Err(Error::Syntax("unexpected named individual")),
+                    ) => members.push(individual),
+                    Some(Kind::DataAssertion(_, Some(_), slot @ None, None)) => {
+                        *slot = Some(individual)
+                    }
+                    _ => return Err(Error::Syntax("unexpected individual")),
                 }
                 return Ok(None);
             }
@@ -1033,10 +1026,7 @@ impl<'a> Machine<'a> {
                 property: Some(property),
                 individual: Some(individual),
             } => {
-                self.push_class(ClassExpression::object_has_value(
-                    property,
-                    owl_structural_model::Individual::named(individual),
-                ))?;
+                self.push_class(ClassExpression::object_has_value(property, individual))?;
                 return Ok(None);
             }
             Kind::SelfRestriction(Some(property)) => {
@@ -1416,7 +1406,7 @@ enum PropertyAxiom {
     Assertion(
         bool,
         Option<ObjectPropertyExpression>,
-        [Option<Iri<String>>; 2],
+        [Option<Individual>; 2],
     ),
     ClassRelation {
         is_domain: bool,
@@ -1536,14 +1526,10 @@ impl PropertyAxiom {
                 } else {
                     Axiom::object_property_assertion
                 };
-                Ok(build(
-                    property,
-                    Individual::Named(source),
-                    Individual::Named(target),
-                ))
+                Ok(build(property, source, target))
             }
             Self::Assertion(..) => Err(Error::Syntax(
-                "object property assertion needs a property and two named individuals",
+                "object property assertion needs a property and two individuals",
             )),
             Self::Characteristic(build, Some(property)) => Ok(build(property)),
             Self::Subproperty(Some(sub), Some(sup)) => Ok(Axiom::sub_object_property_of(sub, sup)),
@@ -1668,6 +1654,36 @@ fn data_range_frame<E>(
     }
 }
 
+fn individual_frame<E>(
+    tag: &str,
+    attrs: &mut Attributes,
+    base: &Iri<String>,
+    prefixes: &BTreeMap<String, Iri<String>>,
+    scope: Option<&Iri<String>>,
+) -> Result<Kind, Error<E>> {
+    let individual = match tag {
+        "NamedIndividual" => Individual::Named(entity_iri(attrs, base, prefixes)?),
+        "AnonymousIndividual" => Individual::Anonymous(scoped_blank(attrs, scope)?),
+        _ => return Err(Error::Syntax("expected individual")),
+    };
+    Ok(Kind::Individual(individual))
+}
+
+fn scoped_blank<E>(
+    attrs: &mut Attributes,
+    scope: Option<&Iri<String>>,
+) -> Result<BlankNodeId, Error<E>> {
+    let scope = scope.ok_or(Error::Unsupported(
+        "anonymous individual requires caller scope",
+    ))?;
+    let label = attrs.required("nodeID")?;
+    if !nc_name(&label) {
+        return Err(Error::Syntax("nodeID must be an XML NCName"));
+    }
+    BlankNodeId::try_new(scope.clone(), label)
+        .map_err(|_| Error::Syntax("invalid anonymous nodeID"))
+}
+
 fn annotation_value_frame<E>(
     tag: &str,
     attrs: &mut Attributes,
@@ -1678,20 +1694,9 @@ fn annotation_value_frame<E>(
         "IRI" => Ok(Kind::TextValue(TextKind::Iri, String::new())),
         "AbbreviatedIRI" => Ok(Kind::TextValue(TextKind::AbbreviatedIri, String::new())),
         "Literal" => literal_frame(attrs, base),
-        "AnonymousIndividual" => {
-            let scope = blank_node_scope.ok_or(Error::Unsupported(
-                "anonymous individual requires caller scope",
-            ))?;
-            let label = attrs.required("nodeID")?;
-            if !nc_name(&label) {
-                return Err(Error::Syntax("nodeID must be an XML NCName"));
-            }
-            let value = BlankNodeId::try_new(scope.clone(), label)
-                .map_err(|_| Error::Syntax("invalid anonymous nodeID"))?;
-            Ok(Kind::AnnotationValue(AnnotationValue::AnonymousIndividual(
-                value,
-            )))
-        }
+        "AnonymousIndividual" => Ok(Kind::AnnotationValue(AnnotationValue::AnonymousIndividual(
+            scoped_blank(attrs, blank_node_scope)?,
+        ))),
         _ => Err(Error::Syntax("annotation value required")),
     }
 }

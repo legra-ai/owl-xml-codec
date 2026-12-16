@@ -18,9 +18,11 @@ existing axiom-node limit bounds the complete key. `SubObjectPropertyOf` also ac
 defaults to at most 1024 members, configurable with
 `with_property_chain_limit`. The two object property domain and range
 axioms accept a named or inverse property and a named class.
-`ClassAssertion` accepts a named class and named individual.
-`ObjectPropertyAssertion` and `NegativeObjectPropertyAssertion` accept named individuals and a named or inverse
-property, preserving subject and object positions. IRIs follow inherited
+Class, object-property, and data-property assertions accept named and scoped
+anonymous individuals. The same individual syntax works in `SameIndividual`,
+`DifferentIndividuals`, `ObjectOneOf`, and `ObjectHasValue`. Set the reader's
+document scope with `Config::with_blank_node_scope` before reading anonymous
+individuals. The writer requires a single shared blank-node scope per document. IRIs follow inherited
 `xml:base`, and abbreviated IRIs expand through that document's declarations.
 Prefix names and abbreviated local parts follow the Unicode OWL/XML grammar.
 Imports are delivered to the caller for resolution. Annotation assertions and

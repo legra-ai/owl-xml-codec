@@ -305,7 +305,9 @@ async fn object_enumeration_rejects_empty_and_preserves_typed_anonymous_refusal(
         if anonymous {
             assert!(matches!(
                 result,
-                Err(owl_xml_codec::Error::Unsupported("anonymous individual"))
+                Err(owl_xml_codec::Error::Unsupported(
+                    "anonymous individual requires caller scope"
+                ))
             ));
         } else {
             assert!(matches!(result, Err(owl_xml_codec::Error::Syntax(_))));

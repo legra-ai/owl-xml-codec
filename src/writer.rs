@@ -461,10 +461,7 @@ impl Encoder {
                 self.append(keyword)?;
                 self.append(">")?;
                 for individual in individuals.as_slice() {
-                    let Individual::Named(iri) = individual else {
-                        return Err(WriteError::Unsupported("anonymous individual"));
-                    };
-                    self.entity(EntityKind::NamedIndividual, iri)?;
+                    self.individual(individual)?;
                 }
                 self.append("</")?;
                 self.append(keyword)?;
@@ -519,7 +516,7 @@ impl Encoder {
                 match subject {
                     AnnotationSubject::Iri(iri) => self.annotation_iri(iri)?,
                     AnnotationSubject::AnonymousIndividual(blank) => {
-                        self.annotation_blank(blank)?
+                        self.anonymous_individual(blank)?
                     }
                 }
                 self.annotation_value(value)?;
@@ -576,13 +573,13 @@ impl Encoder {
             }
             Axiom::DataPropertyAssertion {
                 property,
-                source: Individual::Named(source),
+                source,
                 value,
                 ..
             }
             | Axiom::NegativeDataPropertyAssertion {
                 property,
-                source: Individual::Named(source),
+                source,
                 value,
                 ..
             } => {
@@ -591,32 +588,30 @@ impl Encoder {
                 self.append(tag)?;
                 self.append(">")?;
                 self.entity(EntityKind::DataProperty, property)?;
-                self.entity(EntityKind::NamedIndividual, source)?;
+                self.individual(source)?;
                 self.literal(value)?;
                 self.append("</")?;
                 self.append(tag)?;
                 self.append(">\n")
             }
             Axiom::ClassAssertion {
-                class,
-                individual: Individual::Named(individual),
-                ..
+                class, individual, ..
             } => {
                 self.append("<ClassAssertion>")?;
                 self.class_expression(class, 1)?;
-                self.entity(EntityKind::NamedIndividual, individual)?;
+                self.individual(individual)?;
                 self.append("</ClassAssertion>\n")
             }
             Axiom::ObjectPropertyAssertion {
                 property,
-                source: Individual::Named(source),
-                target: Individual::Named(target),
+                source,
+                target,
                 ..
             }
             | Axiom::NegativeObjectPropertyAssertion {
                 property,
-                source: Individual::Named(source),
-                target: Individual::Named(target),
+                source,
+                target,
                 ..
             } => {
                 let tag = axiom.kind().functional_syntax_production();
@@ -624,16 +619,11 @@ impl Encoder {
                 self.append(tag)?;
                 self.append(">")?;
                 self.object_property(property)?;
-                self.entity(EntityKind::NamedIndividual, source)?;
-                self.entity(EntityKind::NamedIndividual, target)?;
+                self.individual(source)?;
+                self.individual(target)?;
                 self.append("</")?;
                 self.append(tag)?;
                 self.append(">\n")
-            }
-            Axiom::ClassAssertion { .. } => Err(WriteError::Unsupported("anonymous individual")),
-            Axiom::ObjectPropertyAssertion { .. }
-            | Axiom::NegativeObjectPropertyAssertion { .. } => {
-                Err(WriteError::Unsupported("anonymous individual"))
             }
             Axiom::FunctionalObjectProperty { property, .. }
             | Axiom::InverseFunctionalObjectProperty { property, .. }
@@ -644,7 +634,6 @@ impl Encoder {
             | Axiom::TransitiveObjectProperty { property, .. } => {
                 self.property_axiom(axiom.kind().functional_syntax_production(), [property])
             }
-            _ => Err(WriteError::Unsupported("axiom type")),
         }
     }
     fn class_expression(
@@ -705,10 +694,7 @@ impl Encoder {
             ClassExpression::ObjectOneOf(individuals) => {
                 self.append("<ObjectOneOf>")?;
                 for individual in individuals.as_slice() {
-                    let Individual::Named(iri) = individual else {
-                        return Err(WriteError::Unsupported("anonymous individual"));
-                    };
-                    self.entity(EntityKind::NamedIndividual, iri)?;
+                    self.individual(individual)?;
                 }
                 self.append("</ObjectOneOf>")
             }
@@ -760,11 +746,11 @@ impl Encoder {
             }
             ClassExpression::ObjectHasValue {
                 property,
-                individual: owl_structural_model::Individual::Named(individual),
+                individual,
             } => {
                 self.append("<ObjectHasValue>")?;
                 self.object_property(property)?;
-                self.entity(EntityKind::NamedIndividual, individual)?;
+                self.individual(individual)?;
                 self.append("</ObjectHasValue>")
             }
             ClassExpression::ObjectHasSelf { property } => {
@@ -772,7 +758,6 @@ impl Encoder {
                 self.object_property(property)?;
                 self.append("</ObjectHasSelf>")
             }
-            _ => Err(WriteError::Unsupported("class expression")),
         }
     }
 
@@ -810,7 +795,7 @@ impl Encoder {
     fn annotation_value(&mut self, value: &AnnotationValue) -> Result<(), WriteError> {
         match value {
             AnnotationValue::Iri(iri) => self.annotation_iri(iri),
-            AnnotationValue::AnonymousIndividual(blank) => self.annotation_blank(blank),
+            AnnotationValue::AnonymousIndividual(blank) => self.anonymous_individual(blank),
             AnnotationValue::Literal(literal) => self.literal(literal),
         }
     }
@@ -821,7 +806,14 @@ impl Encoder {
         self.append("</IRI>")
     }
 
-    fn annotation_blank(&mut self, value: &BlankNodeId) -> Result<(), WriteError> {
+    fn individual(&mut self, value: &Individual) -> Result<(), WriteError> {
+        match value {
+            Individual::Named(iri) => self.entity(EntityKind::NamedIndividual, iri),
+            Individual::Anonymous(blank) => self.anonymous_individual(blank),
+        }
+    }
+
+    fn anonymous_individual(&mut self, value: &BlankNodeId) -> Result<(), WriteError> {
         self.check_size(value.scope().as_str().len())?;
         if !nc_name(value.label()) {
             return Err(WriteError::Unsupported("nodeID must be an XML NCName"));

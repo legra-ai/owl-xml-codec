@@ -130,7 +130,7 @@ async fn rejects_order_prefix_and_limit_violations_before_output() {
 }
 
 #[tokio::test]
-async fn refuses_unsupported_complex_axioms_without_advancing_document_order() {
+async fn refuses_mixed_individual_scopes_without_advancing_document_order() {
     let mut writer = OwlXmlWriter::new(Vec::new(), limits(256, 0));
     writer
         .write_event(&OntologyEvent::Ontology(OntologyId::anonymous()))
@@ -138,19 +138,26 @@ async fn refuses_unsupported_complex_axioms_without_advancing_document_order() {
         .unwrap();
     let complex = Axiom::sub_class_of(
         ClassExpression::named(iri("urn:C")),
-        ClassExpression::object_one_of(vec![owl_structural_model::Individual::Anonymous(
-            owl_structural_model::BlankNodeId::try_new(iri("urn:scope"), "i".to_owned()).unwrap(),
-        )])
+        ClassExpression::object_one_of(
+            ["urn:scope1", "urn:scope2"]
+                .map(|scope| {
+                    owl_structural_model::Individual::Anonymous(
+                        owl_structural_model::BlankNodeId::try_new(iri(scope), "i".to_owned())
+                            .unwrap(),
+                    )
+                })
+                .to_vec(),
+        )
         .unwrap(),
     );
-    for axiom in [complex] {
-        assert!(matches!(
-            writer
-                .write_event(&OntologyEvent::Axiom(Box::new(axiom)))
-                .await,
-            Err(WriteError::Unsupported(_))
-        ));
-    }
+    assert!(matches!(
+        writer
+            .write_event(&OntologyEvent::Axiom(Box::new(complex)))
+            .await,
+        Err(WriteError::Unsupported(
+            "multiple anonymous individual scopes in one document"
+        ))
+    ));
     writer
         .write_event(&OntologyEvent::Import(iri("urn:import")))
         .await
