@@ -69,4 +69,4 @@ The codec reads and writes SameIndividual and DifferentIndividuals with
 named individuals, preserving source order and repeated occurrences.
 The reader accepts up to 1024 individuals per axiom.
 
-DataPropertyAssertion supports named properties and named individuals. Literals share the OWL/XML annotation literal codec.
+DataPropertyAssertion and NegativeDataPropertyAssertion support named properties and named individuals. Literals share the OWL/XML annotation literal codec.
