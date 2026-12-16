@@ -378,12 +378,23 @@ impl Encoder {
                 source: Individual::Named(source),
                 value,
                 ..
+            }
+            | Axiom::NegativeDataPropertyAssertion {
+                property,
+                source: Individual::Named(source),
+                value,
+                ..
             } => {
-                self.append("<DataPropertyAssertion>")?;
+                let tag = axiom.kind().functional_syntax_production();
+                self.append("<")?;
+                self.append(tag)?;
+                self.append(">")?;
                 self.entity(EntityKind::DataProperty, property)?;
                 self.entity(EntityKind::NamedIndividual, source)?;
                 self.literal(value)?;
-                self.append("</DataPropertyAssertion>\n")
+                self.append("</")?;
+                self.append(tag)?;
+                self.append(">\n")
             }
             Axiom::ClassAssertion {
                 class: ClassExpression::Named(class),

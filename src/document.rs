@@ -48,6 +48,7 @@ enum Kind {
     SelfRestriction(Option<ObjectPropertyExpression>),
     NamedIndividual(Iri<String>),
     DataAssertion(
+        bool,
         Option<Iri<String>>,
         Option<Iri<String>>,
         Option<Box<OwlLiteral>>,
@@ -252,9 +253,15 @@ impl<'a> Machine<'a> {
                                 members: Vec::new(),
                             },
                         ),
-                        "DataPropertyAssertion" => {
-                            (Phase::Axiom, Kind::DataAssertion(None, None, None))
-                        }
+                        "DataPropertyAssertion" | "NegativeDataPropertyAssertion" => (
+                            Phase::Axiom,
+                            Kind::DataAssertion(
+                                local.as_ref() == "NegativeDataPropertyAssertion",
+                                None,
+                                None,
+                                None,
+                            ),
+                        ),
                         "ClassAssertion" => (Phase::Axiom, Kind::ClassAssertion(None, None)),
                         member => (
                             Phase::Axiom,
@@ -296,18 +303,20 @@ impl<'a> Machine<'a> {
                         _ => return Err(Error::Syntax("expected named individual")),
                     }
                 }
-                Some(Kind::DataAssertion(None, None, None)) if local.as_ref() == "DataProperty" => {
+                Some(Kind::DataAssertion(_, None, None, None))
+                    if local.as_ref() == "DataProperty" =>
+                {
                     Kind::Entity(Entity::new(
                         EntityKind::DataProperty,
                         entity_iri(&mut attrs, &base, &self.prefixes)?,
                     ))
                 }
-                Some(Kind::DataAssertion(Some(_), None, None))
+                Some(Kind::DataAssertion(_, Some(_), None, None))
                     if local.as_ref() == "NamedIndividual" =>
                 {
                     Kind::NamedIndividual(entity_iri(&mut attrs, &base, &self.prefixes)?)
                 }
-                Some(Kind::DataAssertion(Some(_), Some(_), None))
+                Some(Kind::DataAssertion(_, Some(_), Some(_), None))
                     if local.as_ref() == "Literal" =>
                 {
                     let datatype = attrs
@@ -490,13 +499,25 @@ impl<'a> Machine<'a> {
             }
             Kind::Declaration(None) => return Err(Error::Syntax("missing declaration operand")),
             Kind::Classes(form, operands) => OntologyEvent::Axiom(Box::new(form.finish(operands)?)),
-            Kind::DataAssertion(Some(property), Some(source), Some(value)) => {
-                OntologyEvent::Axiom(Box::new(Axiom::DataPropertyAssertion {
-                    property,
-                    source: Individual::Named(source),
-                    value: *value,
-                    annotations: AxiomAnnotations::empty(),
-                }))
+            Kind::DataAssertion(negative, Some(property), Some(source), Some(value)) => {
+                let source = Individual::Named(source);
+                let annotations = AxiomAnnotations::empty();
+                let axiom = if negative {
+                    Axiom::NegativeDataPropertyAssertion {
+                        property,
+                        source,
+                        value: *value,
+                        annotations,
+                    }
+                } else {
+                    Axiom::DataPropertyAssertion {
+                        property,
+                        source,
+                        value: *value,
+                        annotations,
+                    }
+                };
+                OntologyEvent::Axiom(Box::new(axiom))
             }
             Kind::DataAssertion(..) => {
                 return Err(Error::Syntax("incomplete data property assertion"));
@@ -537,7 +558,7 @@ impl<'a> Machine<'a> {
                     Some(Kind::IndividualRelation { members, .. }) => {
                         members.push(Individual::Named(iri))
                     }
-                    Some(Kind::DataAssertion(Some(_), slot @ None, None)) => *slot = Some(iri),
+                    Some(Kind::DataAssertion(_, Some(_), slot @ None, None)) => *slot = Some(iri),
                     _ => return Err(Error::Syntax("unexpected named individual")),
                 }
                 return Ok(None);
@@ -627,7 +648,7 @@ impl<'a> Machine<'a> {
                         AnnotationValue::Literal(literal)
                     }
                 };
-                if let Some(Kind::DataAssertion(Some(_), Some(_), slot @ None)) =
+                if let Some(Kind::DataAssertion(_, Some(_), Some(_), slot @ None)) =
                     self.frames.last_mut().map(|frame| &mut frame.kind)
                 {
                     let AnnotationValue::Literal(literal) = value else {
@@ -684,7 +705,7 @@ impl<'a> Machine<'a> {
                         property: Some(_),
                         ..
                     }) => *slot = Some(ClassExpression::named(entity.iri().clone())),
-                    Some(Kind::DataAssertion(slot @ None, None, None)) => {
+                    Some(Kind::DataAssertion(_, slot @ None, None, None)) => {
                         *slot = Some(entity.iri().clone())
                     }
                     Some(Kind::ClassAssertion(slot @ None, None)) => {
