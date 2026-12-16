@@ -22,6 +22,22 @@ async fn data_property_schema_axioms_round_trip() {
             property.clone(),
             DataRange::Datatype(iri("http://www.w3.org/2001/XMLSchema#string")),
         ),
+        Axiom::datatype_definition(
+            iri("urn:defined"),
+            DataRange::data_union_of(vec![
+                DataRange::datatype(iri("urn:first")),
+                DataRange::data_intersection_of(vec![
+                    DataRange::datatype(iri("urn:second")),
+                    DataRange::data_complement_of(DataRange::datatype(iri("urn:third"))),
+                ])
+                .unwrap(),
+            ])
+            .unwrap(),
+        ),
+        Axiom::data_property_range(
+            property.clone(),
+            DataRange::data_complement_of(DataRange::datatype(iri("urn:defined"))),
+        ),
         Axiom::functional_data_property(property.clone()),
         Axiom::sub_data_property_of(property.clone(), iri("urn:q")),
         Axiom::equivalent_data_properties(vec![property.clone(), iri("urn:q"), property.clone()])
@@ -69,6 +85,9 @@ async fn data_property_schema_axioms_round_trip() {
 #[tokio::test]
 async fn refuses_malformed_schema_axiom_operands() {
     for axiom in [
+        r#"<DatatypeDefinition><DataProperty IRI="urn:p"/><Datatype IRI="urn:d"/></DatatypeDefinition>"#,
+        r#"<DataPropertyRange><DataProperty IRI="urn:p"/><DataUnionOf><Datatype IRI="urn:d"/></DataUnionOf></DataPropertyRange>"#,
+        r#"<DataPropertyRange><DataProperty IRI="urn:p"/><DataComplementOf><Datatype IRI="urn:d"/><Datatype IRI="urn:e"/></DataComplementOf></DataPropertyRange>"#,
         r#"<SubDataPropertyOf><DataProperty IRI="urn:p"/><DataProperty IRI="urn:q"/><DataProperty IRI="urn:r"/></SubDataPropertyOf>"#,
         r#"<EquivalentDataProperties><DataProperty IRI="urn:p"/></EquivalentDataProperties>"#,
         r#"<DisjointDataProperties><ObjectProperty IRI="urn:p"/><DataProperty IRI="urn:q"/></DisjointDataProperties>"#,
@@ -102,4 +121,50 @@ async fn data_property_list_stops_at_node_budget_before_eof() {
     })
     .await;
     assert!(matches!(result, Err(Error::StructureLimit("axiom nodes"))));
+}
+
+#[tokio::test]
+async fn recursive_ranges_respect_reader_and_writer_depth_limits() {
+    let xml = br#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><DatatypeDefinition><Datatype IRI="urn:d"/><DataComplementOf><Datatype IRI="urn:e"/></DataComplementOf></DatatypeDefinition></Ontology>"#;
+    for depth in [3, 4] {
+        let config = Config::new(iri("urn:base"), limit(4096))
+            .with_structure_limits(limit(depth), limit(16));
+        let result = read(xml.as_slice(), &config, async |_| Ok::<_, Infallible>(())).await;
+        if depth == 3 {
+            assert!(matches!(
+                result,
+                Err(Error::StructureLimit("nesting depth"))
+            ));
+        } else {
+            result.unwrap();
+        }
+    }
+
+    let mut range = DataRange::datatype(iri("urn:d"));
+    for _ in 0..64 {
+        range = DataRange::data_complement_of(range);
+    }
+    let axiom = OntologyEvent::Axiom(Box::new(Axiom::datatype_definition(iri("urn:x"), range)));
+    let mut writer = OwlXmlWriter::new(
+        Vec::new(),
+        WriteLimits {
+            event_bytes: limit(8192),
+            prefixes: 0,
+        },
+    );
+    writer
+        .write_event(&OntologyEvent::Ontology(OntologyId::anonymous()))
+        .await
+        .unwrap();
+    assert!(matches!(
+        writer.write_event(&axiom).await,
+        Err(owl_xml_codec::WriteError::Unsupported(
+            "nesting depth exceeds 64"
+        ))
+    ));
+    assert!(
+        !String::from_utf8(writer.into_inner())
+            .unwrap()
+            .contains("DatatypeDefinition")
+    );
 }

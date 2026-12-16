@@ -55,6 +55,13 @@ enum Kind {
     ),
     DataSchema(DataSchemaAxiom, Option<Iri<String>>, Option<Iri<String>>),
     DataRelation(DataRelationAxiom, Vec<Iri<String>>),
+    RangeAxiom {
+        head_kind: EntityKind,
+        head: Option<Iri<String>>,
+        range: Option<Box<DataRange>>,
+    },
+    NamedRange(Iri<String>),
+    CompoundRange(RangeOperator, Vec<DataRange>),
     IndividualRelation {
         same: bool,
         members: Vec<Individual>,
@@ -70,6 +77,12 @@ enum Kind {
     Entity(Entity),
 }
 
+enum RangeOperator {
+    Intersection,
+    Union,
+    Complement,
+}
+
 enum DataRelationAxiom {
     Sub,
     Equivalent,
@@ -78,7 +91,6 @@ enum DataRelationAxiom {
 
 enum DataSchemaAxiom {
     Domain,
-    Range,
     Functional,
 }
 
@@ -218,6 +230,7 @@ impl<'a> Machine<'a> {
                     | Kind::IndividualRelation { .. }
                     | Kind::DataAssertion(..)
                     | Kind::DataSchema(..)
+                    | Kind::RangeAxiom { .. }
                     | Kind::DataRelation(..)
                     | Kind::Annotation { .. }
             )
@@ -278,14 +291,25 @@ impl<'a> Machine<'a> {
                                 None,
                             ),
                         ),
-                        "DataPropertyDomain" | "DataPropertyRange" | "FunctionalDataProperty" => {
+                        "DataPropertyDomain" | "FunctionalDataProperty" => {
                             let form = match local.as_ref() {
                                 "DataPropertyDomain" => DataSchemaAxiom::Domain,
-                                "DataPropertyRange" => DataSchemaAxiom::Range,
                                 _ => DataSchemaAxiom::Functional,
                             };
                             (Phase::Axiom, Kind::DataSchema(form, None, None))
                         }
+                        "DataPropertyRange" | "DatatypeDefinition" => (
+                            Phase::Axiom,
+                            Kind::RangeAxiom {
+                                head_kind: if local.as_ref() == "DatatypeDefinition" {
+                                    EntityKind::Datatype
+                                } else {
+                                    EntityKind::DataProperty
+                                },
+                                head: None,
+                                range: None,
+                            },
+                        ),
                         "SubDataPropertyOf"
                         | "EquivalentDataProperties"
                         | "DisjointDataProperties" => {
@@ -380,23 +404,53 @@ impl<'a> Machine<'a> {
                         entity_iri(&mut attrs, &base, &self.prefixes)?,
                     ))
                 }
+                Some(Kind::RangeAxiom {
+                    head_kind,
+                    head: None,
+                    ..
+                }) => {
+                    if !matches!(
+                        (*head_kind, local.as_ref()),
+                        (EntityKind::DataProperty, "DataProperty")
+                            | (EntityKind::Datatype, "Datatype")
+                    ) {
+                        return Err(Error::Syntax("invalid head operand for range axiom"));
+                    }
+                    Kind::Entity(Entity::new(
+                        *head_kind,
+                        entity_iri(&mut attrs, &base, &self.prefixes)?,
+                    ))
+                }
+                Some(Kind::RangeAxiom { range: None, .. } | Kind::CompoundRange(..)) => {
+                    if matches!(self.frames.last().map(|frame| &frame.kind),
+                        Some(Kind::CompoundRange(RangeOperator::Complement, operands)) if !operands.is_empty())
+                    {
+                        return Err(Error::Syntax("DataComplementOf requires one operand"));
+                    }
+                    match local.as_ref() {
+                        "Datatype" => {
+                            Kind::NamedRange(entity_iri(&mut attrs, &base, &self.prefixes)?)
+                        }
+                        "DataIntersectionOf" => {
+                            Kind::CompoundRange(RangeOperator::Intersection, Vec::new())
+                        }
+                        "DataUnionOf" => Kind::CompoundRange(RangeOperator::Union, Vec::new()),
+                        "DataComplementOf" => {
+                            Kind::CompoundRange(RangeOperator::Complement, Vec::new())
+                        }
+                        "DataOneOf" | "DatatypeRestriction" => {
+                            return Err(Error::Unsupported("data range production"));
+                        }
+                        _ => return Err(Error::Syntax("expected data range operand")),
+                    }
+                }
+                Some(Kind::RangeAxiom { .. }) => {
+                    return Err(Error::Syntax("excess range axiom operand"));
+                }
                 Some(Kind::DataSchema(form, property, target)) => {
                     let entity = match (property, target, form, local.as_ref()) {
                         (None, None, _, "DataProperty") => EntityKind::DataProperty,
                         (Some(_), None, DataSchemaAxiom::Domain, "Class") => EntityKind::Class,
-                        (Some(_), None, DataSchemaAxiom::Range, "Datatype") => EntityKind::Datatype,
-                        (
-                            Some(_),
-                            None,
-                            DataSchemaAxiom::Range,
-                            "DataIntersectionOf"
-                            | "DataUnionOf"
-                            | "DataComplementOf"
-                            | "DataOneOf"
-                            | "DatatypeRestriction",
-                        ) => {
-                            return Err(Error::Unsupported("compound data property range"));
-                        }
                         (
                             Some(_),
                             None,
@@ -635,13 +689,42 @@ impl<'a> Machine<'a> {
                 };
                 OntologyEvent::Axiom(Box::new(axiom))
             }
+            Kind::RangeAxiom {
+                head_kind,
+                head: Some(head),
+                range: Some(range),
+            } => {
+                let axiom = if head_kind == EntityKind::Datatype {
+                    Axiom::datatype_definition(head, *range)
+                } else {
+                    Axiom::data_property_range(head, *range)
+                };
+                OntologyEvent::Axiom(Box::new(axiom))
+            }
+            Kind::RangeAxiom { .. } => return Err(Error::Syntax("incomplete range axiom")),
+            Kind::NamedRange(iri) => {
+                self.push_range(DataRange::datatype(iri))?;
+                return Ok(None);
+            }
+            Kind::CompoundRange(operator, operands) => {
+                let range = match operator {
+                    RangeOperator::Intersection => DataRange::data_intersection_of(operands),
+                    RangeOperator::Union => DataRange::data_union_of(operands),
+                    RangeOperator::Complement => {
+                        let [operand]: [_; 1] = operands
+                            .try_into()
+                            .map_err(|_| Error::Syntax("DataComplementOf requires one operand"))?;
+                        Ok(DataRange::data_complement_of(operand))
+                    }
+                }
+                .map_err(|_| Error::Syntax("compound range requires at least two operands"))?;
+                self.push_range(range)?;
+                return Ok(None);
+            }
             Kind::DataSchema(form, property, target) => {
                 let axiom = match (form, property, target) {
                     (DataSchemaAxiom::Domain, Some(property), Some(class)) => {
                         Axiom::data_property_domain(property, ClassExpression::named(class))
-                    }
-                    (DataSchemaAxiom::Range, Some(property), Some(datatype)) => {
-                        Axiom::data_property_range(property, DataRange::Datatype(datatype))
                     }
                     (DataSchemaAxiom::Functional, Some(property), None) => {
                         Axiom::functional_data_property(property)
@@ -834,6 +917,9 @@ impl<'a> Machine<'a> {
                         property: Some(_),
                         ..
                     }) => *slot = Some(ClassExpression::named(entity.iri().clone())),
+                    Some(Kind::RangeAxiom {
+                        head: slot @ None, ..
+                    }) => *slot = Some(entity.iri().clone()),
                     Some(Kind::DataRelation(_, operands)) => {
                         operands.push(entity.iri().clone());
                     }
@@ -866,6 +952,17 @@ impl<'a> Machine<'a> {
             }
             other => other,
         }))
+    }
+
+    fn push_range<E>(&mut self, range: DataRange) -> Result<(), Error<E>> {
+        match self.frames.last_mut().map(|frame| &mut frame.kind) {
+            Some(Kind::RangeAxiom {
+                range: slot @ None, ..
+            }) => *slot = Some(Box::new(range)),
+            Some(Kind::CompoundRange(_, operands)) => operands.push(range),
+            _ => return Err(Error::Syntax("data range outside range expression")),
+        }
+        Ok(())
     }
 
     fn push_property<E>(&mut self, property: ObjectPropertyExpression) -> Result<(), Error<E>> {
