@@ -138,11 +138,10 @@ async fn refuses_unsupported_complex_axioms_without_advancing_document_order() {
         .unwrap();
     let complex = Axiom::sub_class_of(
         ClassExpression::named(iri("urn:C")),
-        ClassExpression::data_min_cardinality(
-            owl_structural_model::Cardinality::from(1),
-            iri("urn:p"),
-            None,
-        ),
+        ClassExpression::object_one_of(vec![owl_structural_model::Individual::Anonymous(
+            owl_structural_model::BlankNodeId::try_new(iri("urn:scope"), "i".to_owned()).unwrap(),
+        )])
+        .unwrap(),
     );
     for axiom in [complex] {
         assert!(matches!(
