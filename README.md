@@ -42,9 +42,10 @@ size limits as axiom annotations. Unlisted productions remain outside the reader
 typed error. The [pinned W3C OWL 2 Primer example](tests/w3c/SOURCE.md) round-trips all
 113 axioms directly, including its two local namespace entities. The reader
 supports a bounded internal DOCTYPE subset with plain-text general entities in
-ordinary attribute values and element text. External subsets, parameter and
-nested entities, and replacement markup are unsupported. Namespace declaration
-values still require literal text. Full conformance suite qualification remains open.
+attribute values and element text. External subsets, parameter and
+nested entities, and replacement markup are unsupported. Namespace declarations
+are normalized before comparing names or applying scope. Full conformance suite
+qualification remains open.
 
 `OwlXmlWriter` writes the same ontology event subset. It emits UTF-8 with the
 OWL namespace, escapes XML values, and writes absolute IRIs. It refuses IRIs

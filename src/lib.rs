@@ -4,8 +4,8 @@ use std::num::NonZeroUsize;
 
 use iri_rfc3987::Iri;
 use owl_structural_model::{Annotation, Axiom, OntologyId};
-use quick_xml::NsReader;
 use quick_xml::events::Event;
+use quick_xml::{Reader, name::NamespaceResolver};
 use tokio::io::{AsyncRead, AsyncReadExt, BufReader};
 
 mod document;
@@ -151,13 +151,14 @@ where
     {
         return Err(Error::StructureLimit("blank-node scope bytes"));
     }
-    let mut reader = NsReader::from_reader(EventInput::new(BufReader::with_capacity(
+    let mut reader = Reader::from_reader(EventInput::new(BufReader::with_capacity(
         READ_AHEAD,
         source.take((config.max_bytes as u64).saturating_add(1)),
     )));
     reader.config_mut().expand_empty_elements = true;
     reader.config_mut().check_comments = true;
     let mut machine = Machine::new(config);
+    let mut namespaces = NamespaceResolver::default();
     let mut buffer = Vec::new();
     let mut first_event = true;
     let mut root_started = false;
@@ -190,9 +191,13 @@ where
                 {
                     return Err(Error::Syntax("DOCTYPE does not name the root element"));
                 }
-                machine.start(reader.resolver(), &element, entities.as_ref())?
+                machine.start(&mut namespaces, &element, entities.as_ref())?
             }
-            Event::End(_) => machine.end()?,
+            Event::End(_) => {
+                let output = machine.end()?;
+                namespaces.pop();
+                output
+            }
             Event::Text(value) => {
                 check_text(value.as_ref())?;
                 machine.append(&value.xml10_content())?;
