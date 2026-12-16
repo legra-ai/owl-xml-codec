@@ -16,5 +16,6 @@ its two predefined namespace entities locally. It checks all 117 events
 including the header, two prefixes, one import and 113 axioms, and checks the
 counts of each syntactic axiom kind against the fixture's direct XML children.
 It also checks the resolved key and verifies that the writer preserves every
-event upon reparse. A companion test checks the unsupported DTD outcome on
-the unadapted fixture. Import IRIs are observed without loading imports.
+event upon reparse. A companion test parses the unadapted fixture directly
+and compares every event with the independently expanded input. Import IRIs
+are observed without loading imports.

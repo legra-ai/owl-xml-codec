@@ -11,7 +11,7 @@ use quick_xml::XmlVersion;
 use quick_xml::events::BytesStart;
 use quick_xml::name::{NamespaceResolver, ResolveResult};
 
-use crate::{Config, Error, OntologyEvent};
+use crate::{Config, Error, OntologyEvent, local_entities::LocalEntities};
 
 pub(super) const OWL: &str = "http://www.w3.org/2002/07/owl#";
 const XML: &str = "http://www.w3.org/XML/1998/namespace";
@@ -239,12 +239,14 @@ impl<'a> Machine<'a> {
         &mut self,
         resolver: &NamespaceResolver,
         element: &BytesStart<'_>,
+        entities: Option<&LocalEntities>,
     ) -> Result<Option<OntologyEvent>, Error<E>> {
         let (namespace, local) = resolver.resolve_element(element.name());
         if !matches!(namespace, ResolveResult::Bound(value) if value.0 == OWL) {
             return Err(Error::Syntax("expected an OWL namespace element"));
         }
-        let mut attrs = Attributes::parse(resolver, element)?;
+        let mut attrs =
+            Attributes::parse(resolver, element, entities, self.config.max_event_bytes)?;
         let inherited = self.frames.last().map_or(&self.config.base, |f| &f.base);
         let base = match attrs.remove("xml:base") {
             Some(reference) => resolve(&reference, inherited)?,
@@ -1718,8 +1720,14 @@ fn property_expression<E>(
 struct Attributes(BTreeMap<String, String>);
 
 impl Attributes {
-    fn parse<E>(resolver: &NamespaceResolver, element: &BytesStart<'_>) -> Result<Self, Error<E>> {
+    fn parse<E>(
+        resolver: &NamespaceResolver,
+        element: &BytesStart<'_>,
+        entities: Option<&LocalEntities>,
+        limit: usize,
+    ) -> Result<Self, Error<E>> {
         let mut result = Self::default();
+        let mut expanded = 0usize;
         for attr in element.attributes() {
             let attr = attr.map_err(|_| Error::Syntax("invalid XML attribute"))?;
             if attr.key.as_namespace_binding().is_some() {
@@ -1746,7 +1754,18 @@ impl Attributes {
                 }
                 _ => return Err(Error::Unsupported("namespaced attribute")),
             };
-            let value = attr.normalized_value(XmlVersion::Explicit1_0)?;
+            let value = if let Some(entities) = entities {
+                expanded = expanded.saturating_add(entities.attribute_bytes(attr.value.as_bytes()));
+                if expanded > limit {
+                    return Err(Error::EventLimit { limit });
+                }
+                attr.normalized_value_with(XmlVersion::Explicit1_0, 1, |name| {
+                    quick_xml::escape::resolve_predefined_entity(name)
+                        .or_else(|| entities.get(name))
+                })?
+            } else {
+                attr.normalized_value(XmlVersion::Explicit1_0)?
+            };
             check_text(&value)?;
             if result.0.insert(key, value.into_owned()).is_some() {
                 return Err(Error::Syntax("duplicate expanded attribute name"));
@@ -1844,7 +1863,7 @@ fn resolve<E>(value: &str, base: &Iri<String>) -> Result<Iri<String>, Error<E>> 
         .map_err(|_| Error::Syntax("IRI reference could not be resolved"))
 }
 
-fn xml_space(c: char) -> bool {
+pub(crate) fn xml_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\r' | '\n')
 }
 
