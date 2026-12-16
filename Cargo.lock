@@ -173,6 +173,7 @@ dependencies = [
  "iri-rfc3987",
  "owl-structural-model",
  "quick-xml",
+ "rdf-structural-model",
  "thiserror",
  "tokio",
 ]

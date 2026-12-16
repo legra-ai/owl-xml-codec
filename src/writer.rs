@@ -2,14 +2,14 @@ use std::{collections::BTreeSet, convert::Infallible, io, num::NonZeroUsize};
 
 use iri_rfc3987::{Iri, IriRef};
 use owl_structural_model::{
-    Axiom, ClassExpression, EntityKind, Individual, ObjectPropertyExpression,
-    SubObjectPropertyExpression,
+    Annotation, AnnotationValue, Axiom, ClassExpression, EntityKind, Individual,
+    ObjectPropertyExpression, SubObjectPropertyExpression,
 };
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use crate::{
     OntologyEvent,
-    document::{OWL, Phase, ascii_prefix, check_text},
+    document::{OWL, Phase, ascii_prefix, check_text, nc_name},
 };
 
 /// Limits on one encoded event and stored prefix declarations.
@@ -58,6 +58,7 @@ pub struct OwlXmlWriter<W> {
     stage: Stage,
     prefixes: BTreeSet<String>,
     stopped: bool,
+    blank_scope: Option<Iri<String>>,
 }
 
 impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
@@ -68,6 +69,7 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
             stage: Stage::Header,
             prefixes: BTreeSet::new(),
             stopped: false,
+            blank_scope: None,
         }
     }
 
@@ -77,6 +79,8 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
         let mut output = Encoder {
             bytes: Vec::new(),
             limit: self.limits.event_bytes.get(),
+            reserved: 0,
+            blank_scope: self.blank_scope.clone(),
         };
         let next = match (&self.stage, event) {
             (Stage::Header, OntologyEvent::Ontology(id)) => {
@@ -121,6 +125,7 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
             _ => return Err(WriteError::Order),
         };
         self.deliver(&output.bytes, false).await?;
+        self.blank_scope = output.blank_scope;
         match event {
             OntologyEvent::Prefix { name, .. } => {
                 self.prefixes.insert(name.clone());
@@ -175,11 +180,13 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
 struct Encoder {
     bytes: Vec<u8>,
     limit: usize,
+    reserved: usize,
+    blank_scope: Option<Iri<String>>,
 }
 
 impl Encoder {
     fn check_size(&self, bytes: usize) -> Result<(), WriteError> {
-        if bytes > self.limit - self.bytes.len() {
+        if bytes > self.limit - self.reserved - self.bytes.len() {
             return Err(WriteError::EventLimit { limit: self.limit });
         }
         Ok(())
@@ -192,8 +199,21 @@ impl Encoder {
     }
 
     fn escaped(&mut self, text: &str) -> Result<(), WriteError> {
-        self.check_size(text.len())?;
-        self.append(&quick_xml::escape::escape(text))
+        // Append bounded fragments directly: do not allocate an expanded temporary.
+        for c in text.chars() {
+            match c {
+                '&' => self.append("&amp;")?,
+                '<' => self.append("&lt;")?,
+                '>' => self.append("&gt;")?,
+                '\"' => self.append("&quot;")?,
+                '\'' => self.append("&apos;")?,
+                _ => {
+                    let mut bytes = [0; 4];
+                    self.append(c.encode_utf8(&mut bytes))?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn attribute(&mut self, name: &str, value: &str) -> Result<(), WriteError> {
@@ -245,9 +265,32 @@ impl Encoder {
     }
 
     fn axiom(&mut self, axiom: &Axiom) -> Result<(), WriteError> {
+        // The wrapper is shared across supported families so annotations always precede operands.
+        let start = self.bytes.len();
+        self.axiom_body(axiom)?;
         if !axiom.annotations().is_empty() {
-            return Err(WriteError::Unsupported("axiom annotations"));
+            let close = self.bytes[start..]
+                .iter()
+                .position(|b| *b == b'>')
+                .expect("axiom opening element")
+                + start
+                + 1;
+            let mut annotation = Encoder {
+                bytes: Vec::new(),
+                limit: self.limit,
+                reserved: self.bytes.len(),
+                blank_scope: self.blank_scope.clone(),
+            };
+            for value in axiom.annotations().as_slice() {
+                annotation.annotation(value, 1)?;
+            }
+            self.blank_scope = annotation.blank_scope;
+            self.bytes.splice(close..close, annotation.bytes);
         }
+        Ok(())
+    }
+
+    fn axiom_body(&mut self, axiom: &Axiom) -> Result<(), WriteError> {
         match axiom {
             Axiom::Declaration { entity, .. } => {
                 self.append("<Declaration>")?;
@@ -255,13 +298,13 @@ impl Encoder {
                 self.append("</Declaration>\n")
             }
             Axiom::SubClassOf {
-                sub_class: ClassExpression::Named(sub),
-                super_class: ClassExpression::Named(sup),
+                sub_class: sub,
+                super_class: sup,
                 ..
             } => {
                 self.append("<SubClassOf>")?;
-                self.entity(EntityKind::Class, sub)?;
-                self.entity(EntityKind::Class, sup)?;
+                self.class_expression(sub, 1)?;
+                self.class_expression(sup, 1)?;
                 self.append("</SubClassOf>\n")
             }
             Axiom::EquivalentClasses { classes, .. } => {
@@ -296,12 +339,12 @@ impl Encoder {
             }
             Axiom::ObjectPropertyDomain {
                 property,
-                domain: ClassExpression::Named(class),
+                domain: class,
                 ..
             }
             | Axiom::ObjectPropertyRange {
                 property,
-                range: ClassExpression::Named(class),
+                range: class,
                 ..
             } => {
                 let keyword = axiom.kind().functional_syntax_production();
@@ -309,13 +352,10 @@ impl Encoder {
                 self.append(keyword)?;
                 self.append(">")?;
                 self.object_property(property)?;
-                self.entity(EntityKind::Class, class)?;
+                self.class_expression(class, 1)?;
                 self.append("</")?;
                 self.append(keyword)?;
                 self.append(">\n")
-            }
-            Axiom::ObjectPropertyDomain { .. } | Axiom::ObjectPropertyRange { .. } => {
-                Err(WriteError::Unsupported("complex class expression"))
             }
             Axiom::ClassAssertion {
                 class: ClassExpression::Named(class),
@@ -354,10 +394,110 @@ impl Encoder {
             | Axiom::TransitiveObjectProperty { property, .. } => {
                 self.property_axiom(axiom.kind().functional_syntax_production(), [property])
             }
-            Axiom::SubClassOf { .. } => Err(WriteError::Unsupported("complex class expression")),
             _ => Err(WriteError::Unsupported("axiom type")),
         }
     }
+    fn class_expression(
+        &mut self,
+        expression: &ClassExpression,
+        depth: usize,
+    ) -> Result<(), WriteError> {
+        if depth > 64 {
+            return Err(WriteError::Unsupported("nesting depth exceeds 64"));
+        }
+        match expression {
+            ClassExpression::Named(v) => self.entity(EntityKind::Class, v),
+            ClassExpression::ObjectSomeValuesFrom { property, filler }
+            | ClassExpression::ObjectAllValuesFrom { property, filler } => {
+                let name = expression.kind().functional_syntax_production();
+                self.append("<")?;
+                self.append(name)?;
+                self.append(">")?;
+                self.object_property(property)?;
+                self.class_expression(filler, depth + 1)?;
+                self.append("</")?;
+                self.append(name)?;
+                self.append(">")
+            }
+            ClassExpression::ObjectHasValue {
+                property,
+                individual: owl_structural_model::Individual::Named(individual),
+            } => {
+                self.append("<ObjectHasValue>")?;
+                self.object_property(property)?;
+                self.entity(EntityKind::NamedIndividual, individual)?;
+                self.append("</ObjectHasValue>")
+            }
+            ClassExpression::ObjectHasSelf { property } => {
+                self.append("<ObjectHasSelf>")?;
+                self.object_property(property)?;
+                self.append("</ObjectHasSelf>")
+            }
+            _ => Err(WriteError::Unsupported("class expression")),
+        }
+    }
+
+    fn annotation(&mut self, annotation: &Annotation, depth: usize) -> Result<(), WriteError> {
+        if depth > 64 {
+            return Err(WriteError::Unsupported("annotation depth exceeds 64"));
+        }
+        self.append("<Annotation>")?;
+        for nested in annotation.annotations().as_slice() {
+            self.annotation(nested, depth + 1)?;
+        }
+        self.entity(EntityKind::AnnotationProperty, annotation.property())?;
+        match annotation.value() {
+            AnnotationValue::Iri(v) => {
+                self.append("<IRI>")?;
+                self.iri(v)?;
+                self.append("</IRI>")?;
+            }
+            AnnotationValue::AnonymousIndividual(v) => {
+                self.check_size(v.scope().as_str().len())?;
+                if !nc_name(v.label()) {
+                    return Err(WriteError::Unsupported("nodeID must be an XML NCName"));
+                }
+                if self.blank_scope.as_ref().is_some_and(|s| s != v.scope()) {
+                    return Err(WriteError::Unsupported(
+                        "multiple anonymous individual scopes in one document",
+                    ));
+                }
+                self.blank_scope = Some(v.scope().clone());
+                self.append("<AnonymousIndividual")?;
+                self.attribute("nodeID", v.label())?;
+                self.append("/>")?;
+            }
+            AnnotationValue::Literal(v) => {
+                check_text::<Infallible>(v.lexical())
+                    .map_err(|_| WriteError::Unsupported("XML character"))?;
+                self.append("<Literal")?;
+                match v.metadata().facets() {
+                    rdf_structural_model::LiteralFacets::None => {
+                        self.iri_attribute("datatypeIRI", v.metadata().datatype())?
+                    }
+                    rdf_structural_model::LiteralFacets::Language(tag) => {
+                        self.attribute("xml:lang", tag.as_str())?
+                    }
+                    rdf_structural_model::LiteralFacets::Directional { .. } => {
+                        return Err(WriteError::Unsupported(
+                            "directional literal has no OWL/XML representation",
+                        ));
+                    }
+                }
+                self.append(">")?;
+                // Character references preserve CR through XML line-ending normalization.
+                for piece in v.lexical().split_inclusive('\r') {
+                    self.escaped(piece.strip_suffix('\r').unwrap_or(piece))?;
+                    if piece.ends_with('\r') {
+                        self.append("&#13;")?;
+                    }
+                }
+                self.append("</Literal>")?;
+            }
+        }
+        self.append("</Annotation>")
+    }
+
     fn property_axiom<'a>(
         &mut self,
         tag: &str,
@@ -398,10 +538,7 @@ impl Encoder {
             self.entity(EntityKind::Class, head)?;
         }
         for class in classes {
-            let ClassExpression::Named(iri) = class else {
-                return Err(WriteError::Unsupported("complex class expression"));
-            };
-            self.entity(EntityKind::Class, iri)?;
+            self.class_expression(class, 1)?;
         }
         self.append("</")?;
         self.append(tag)?;

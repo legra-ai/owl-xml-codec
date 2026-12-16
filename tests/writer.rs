@@ -7,10 +7,7 @@ use std::{
 };
 
 use iri_rfc3987::Iri;
-use owl_structural_model::{
-    Annotation, AnnotationValue, Axiom, AxiomAnnotations, ClassExpression, Entity, EntityKind,
-    OntologyId,
-};
+use owl_structural_model::{Axiom, ClassExpression, Entity, EntityKind, OntologyId};
 use owl_xml_codec::{Config, OntologyEvent, OwlXmlWriter, WriteError, WriteLimits, read};
 use tokio::io::{AsyncReadExt, AsyncWrite, duplex};
 
@@ -133,23 +130,17 @@ async fn rejects_order_prefix_and_limit_violations_before_output() {
 }
 
 #[tokio::test]
-async fn refuses_annotated_and_complex_axioms_without_advancing_document_order() {
+async fn refuses_unsupported_complex_axioms_without_advancing_document_order() {
     let mut writer = OwlXmlWriter::new(Vec::new(), limits(256, 0));
     writer
         .write_event(&OntologyEvent::Ontology(OntologyId::anonymous()))
         .await
         .unwrap();
-    let annotated = Axiom::declaration(Entity::class(iri("urn:C"))).with_annotations(
-        AxiomAnnotations::new(vec![Annotation::new(
-            iri("urn:annotation"),
-            AnnotationValue::Iri(iri("urn:value")),
-        )]),
-    );
     let complex = Axiom::sub_class_of(
         ClassExpression::named(iri("urn:C")),
         ClassExpression::ObjectComplementOf(Box::new(ClassExpression::named(iri("urn:D")))),
     );
-    for axiom in [annotated, complex] {
+    for axiom in [complex] {
         assert!(matches!(
             writer
                 .write_event(&OntologyEvent::Axiom(Box::new(axiom)))

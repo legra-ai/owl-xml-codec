@@ -2,8 +2,9 @@ use std::collections::BTreeMap;
 
 use iri_rfc3987::{Iri, IriRef};
 use owl_structural_model::{
-    Axiom, AxiomAnnotations, ClassExpression, Entity, EntityKind, Individual, ObjectPropertyChain,
-    ObjectPropertyExpression, OntologyId, SubObjectPropertyExpression, UnorderedPair,
+    Annotation, AnnotationValue, Axiom, AxiomAnnotations, BlankNodeId, ClassExpression, Entity,
+    EntityKind, Individual, ObjectPropertyChain, ObjectPropertyExpression, OntologyId, OwlLiteral,
+    SubObjectPropertyExpression, UnorderedPair,
 };
 use quick_xml::XmlVersion;
 use quick_xml::events::BytesStart;
@@ -18,21 +19,52 @@ const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 struct Frame {
     base: Iri<String>,
     kind: Kind,
+    annotations: Vec<Annotation>,
+    operands_started: bool,
 }
 
 enum Kind {
     Root(Phase),
-    Prefix { name: String, iri: Iri<String> },
+    Prefix {
+        name: String,
+        iri: Iri<String>,
+    },
     Import(String),
     Declaration(Option<Entity>),
-    Classes(ClassAxiom, Vec<Iri<String>>),
-    ClassAssertion(Option<Iri<String>>, Option<Iri<String>>),
+    Classes(ClassAxiom, Vec<ClassExpression>),
+    Restriction {
+        some: bool,
+        property: Option<ObjectPropertyExpression>,
+        filler: Option<ClassExpression>,
+    },
+    Annotation {
+        property: Option<Iri<String>>,
+        value: Option<AnnotationValue>,
+    },
+    ValueRestriction {
+        property: Option<ObjectPropertyExpression>,
+        individual: Option<Iri<String>>,
+    },
+    SelfRestriction(Option<ObjectPropertyExpression>),
     NamedIndividual(Iri<String>),
+    AnnotationProperty(Iri<String>),
+    AnnotationValue(AnnotationValue),
+    TextValue(TextKind, String),
+    ClassAssertion(Option<Iri<String>>, Option<Iri<String>>),
     Properties(PropertyAxiom),
     PropertyChain(Vec<ObjectPropertyExpression>),
     InverseProperty(Option<Iri<String>>),
     NamedProperty(Iri<String>),
     Entity(Entity),
+}
+
+enum TextKind {
+    Iri,
+    AbbreviatedIri,
+    Literal {
+        datatype: Option<Iri<String>>,
+        language: Option<String>,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -55,27 +87,28 @@ impl ClassAxiom {
         Some(Kind::Classes(form, Vec::new()))
     }
 
-    fn finish<E>(self, operands: Vec<Iri<String>>) -> Result<Axiom, Error<E>> {
+    fn finish<E>(self, operands: Vec<ClassExpression>) -> Result<Axiom, Error<E>> {
         if self == Self::SubClassOf {
-            let [sub, sup]: [Iri<String>; 2] = operands
+            let [sub, sup]: [ClassExpression; 2] = operands
                 .try_into()
                 .map_err(|_| Error::Syntax("SubClassOf requires two class operands"))?;
-            return Ok(Axiom::sub_class_of(
-                ClassExpression::named(sub),
-                ClassExpression::named(sup),
-            ));
+            return Ok(Axiom::sub_class_of(sub, sup));
         }
         let mut operands = operands.into_iter();
         let head = if self == Self::DisjointUnion {
             Some(
-                operands
+                match operands
                     .next()
-                    .ok_or(Error::Syntax("missing DisjointUnion class"))?,
+                    .ok_or(Error::Syntax("missing DisjointUnion class"))?
+                {
+                    ClassExpression::Named(v) => v,
+                    _ => return Err(Error::Syntax("DisjointUnion starts with a named class")),
+                },
             )
         } else {
             None
         };
-        let classes = operands.map(ClassExpression::named).collect();
+        let classes = operands.collect();
         match head {
             Some(class) => Axiom::disjoint_union(class, classes),
             None if self == Self::EquivalentClasses => Axiom::equivalent_classes(classes),
@@ -108,6 +141,7 @@ pub(crate) struct Machine<'a> {
     pub(crate) root_found: bool,
     frames: Vec<Frame>,
     prefixes: BTreeMap<String, Iri<String>>,
+    axiom_nodes: usize,
 }
 
 impl<'a> Machine<'a> {
@@ -117,6 +151,7 @@ impl<'a> Machine<'a> {
             root_found: false,
             frames: Vec::new(),
             prefixes: BTreeMap::new(),
+            axiom_nodes: 0,
         }
     }
 
@@ -135,137 +170,231 @@ impl<'a> Machine<'a> {
             Some(reference) => resolve(&reference, inherited)?,
             None => inherited.clone(),
         };
+        if self.frames.len() >= self.config.max_depth {
+            return Err(Error::StructureLimit("nesting depth"));
+        }
+        if self.frames.len() == 1 {
+            self.axiom_nodes = 0;
+        }
+        self.axiom_nodes = self
+            .axiom_nodes
+            .checked_add(1)
+            .ok_or(Error::StructureLimit("axiom nodes"))?;
+        if self.axiom_nodes > self.config.max_axiom_nodes {
+            return Err(Error::StructureLimit("axiom nodes"));
+        }
         let mut output = None;
-        let kind = match self.frames.last_mut().map(|frame| &mut frame.kind) {
-            None if !self.root_found && local.as_ref() == "Ontology" => {
-                attrs.remove("xsi:schemaLocation");
-                let ontology = attrs
-                    .remove("ontologyIRI")
-                    .map(|value| resolve(&value, &base))
-                    .transpose()?;
-                let version = attrs
-                    .remove("versionIRI")
-                    .map(|value| resolve(&value, &base))
-                    .transpose()?;
-                let identity = OntologyId::try_new(ontology, version)
-                    .map_err(|_| Error::Syntax("versionIRI requires ontologyIRI"))?;
-                output = Some(OntologyEvent::Ontology(identity));
-                self.root_found = true;
-                Kind::Root(Phase::Prefix)
+        let annotation = local.as_ref() == "Annotation";
+        let can_annotate = self.frames.last().is_some_and(|f| {
+            matches!(
+                f.kind,
+                Kind::Declaration(_)
+                    | Kind::Classes(..)
+                    | Kind::Properties(_)
+                    | Kind::Annotation { .. }
+            )
+        });
+        let kind = if annotation && can_annotate {
+            if self.frames.last().unwrap().operands_started {
+                return Err(Error::Syntax("annotations must precede operands"));
             }
-            None => return Err(Error::Syntax("expected exactly one Ontology root")),
-            Some(Kind::Root(phase)) => {
-                let (next, kind) = match local.as_ref() {
-                    "Prefix" => {
-                        let name = attrs.required("name")?;
-                        ascii_prefix(&name)?;
-                        let iri = resolve(&attrs.required("IRI")?, &base)?;
-                        (Phase::Prefix, Kind::Prefix { name, iri })
+            Kind::Annotation {
+                property: None,
+                value: None,
+            }
+        } else {
+            if can_annotate {
+                self.frames.last_mut().unwrap().operands_started = true;
+            }
+            match self.frames.last_mut().map(|frame| &mut frame.kind) {
+                None if !self.root_found && local.as_ref() == "Ontology" => {
+                    attrs.remove("xsi:schemaLocation");
+                    let ontology = attrs
+                        .remove("ontologyIRI")
+                        .map(|value| resolve(&value, &base))
+                        .transpose()?;
+                    let version = attrs
+                        .remove("versionIRI")
+                        .map(|value| resolve(&value, &base))
+                        .transpose()?;
+                    let identity = OntologyId::try_new(ontology, version)
+                        .map_err(|_| Error::Syntax("versionIRI requires ontologyIRI"))?;
+                    output = Some(OntologyEvent::Ontology(identity));
+                    self.root_found = true;
+                    Kind::Root(Phase::Prefix)
+                }
+                None => return Err(Error::Syntax("expected exactly one Ontology root")),
+                Some(Kind::Root(phase)) => {
+                    let (next, kind) = match local.as_ref() {
+                        "Prefix" => {
+                            let name = attrs.required("name")?;
+                            ascii_prefix(&name)?;
+                            let iri = resolve(&attrs.required("IRI")?, &base)?;
+                            (Phase::Prefix, Kind::Prefix { name, iri })
+                        }
+                        "Import" => (Phase::Import, Kind::Import(String::new())),
+                        "Declaration" => (Phase::Axiom, Kind::Declaration(None)),
+                        "ClassAssertion" => (Phase::Axiom, Kind::ClassAssertion(None, None)),
+                        member => (
+                            Phase::Axiom,
+                            ClassAxiom::new_frame(member)
+                                .or_else(|| PropertyAxiom::new_frame(member))
+                                .ok_or(Error::Unsupported("ontology member"))?,
+                        ),
+                    };
+                    if *phase > next {
+                        return Err(Error::Syntax("out-of-order ontology member"));
                     }
-                    "Import" => (Phase::Import, Kind::Import(String::new())),
-                    "Declaration" => (Phase::Axiom, Kind::Declaration(None)),
-                    "ClassAssertion" => (Phase::Axiom, Kind::ClassAssertion(None, None)),
-                    member => (
-                        Phase::Axiom,
-                        ClassAxiom::new_frame(member)
-                            .or_else(|| PropertyAxiom::new_frame(member))
-                            .ok_or(Error::Unsupported("ontology member"))?,
-                    ),
-                };
-                if *phase > next {
-                    return Err(Error::Syntax("out-of-order ontology member"));
+                    *phase = next;
+                    kind
                 }
-                *phase = next;
-                kind
-            }
-            Some(Kind::Declaration(slot)) if slot.is_none() => {
-                let kind = match local.as_ref() {
-                    "Class" => EntityKind::Class,
-                    "ObjectProperty" => EntityKind::ObjectProperty,
-                    "DataProperty" => EntityKind::DataProperty,
-                    "AnnotationProperty" => EntityKind::AnnotationProperty,
-                    "NamedIndividual" => EntityKind::NamedIndividual,
-                    "Datatype" => EntityKind::Datatype,
-                    _ => return Err(Error::Unsupported("declaration operand")),
-                };
-                let iri = entity_iri(&mut attrs, &base, &self.prefixes)?;
-                Kind::Entity(Entity::new(kind, iri))
-            }
-            Some(Kind::Classes(form, operands)) => {
-                form.check_operand_limit(operands.len(), self.config.max_class_operands)?;
-                if local.as_ref() != "Class" {
-                    return Err(Error::Unsupported("class expression"));
+                Some(Kind::Declaration(slot)) if slot.is_none() => {
+                    let kind = match local.as_ref() {
+                        "Class" => EntityKind::Class,
+                        "ObjectProperty" => EntityKind::ObjectProperty,
+                        "DataProperty" => EntityKind::DataProperty,
+                        "AnnotationProperty" => EntityKind::AnnotationProperty,
+                        "NamedIndividual" => EntityKind::NamedIndividual,
+                        "Datatype" => EntityKind::Datatype,
+                        _ => return Err(Error::Unsupported("declaration operand")),
+                    };
+                    let iri = entity_iri(&mut attrs, &base, &self.prefixes)?;
+                    Kind::Entity(Entity::new(kind, iri))
                 }
-                let iri = entity_iri(&mut attrs, &base, &self.prefixes)?;
-                Kind::Entity(Entity::class(iri))
-            }
-            Some(Kind::ClassAssertion(None, None)) if local.as_ref() == "Class" => {
-                let iri = entity_iri(&mut attrs, &base, &self.prefixes)?;
-                Kind::Entity(Entity::class(iri))
-            }
-            Some(
-                Kind::ClassAssertion(Some(_), None)
-                | Kind::Properties(PropertyAxiom::Assertion(Some(_), [_, None])),
-            ) => match local.as_ref() {
-                "NamedIndividual" => {
+                Some(Kind::ClassAssertion(None, None)) if local.as_ref() == "Class" => {
+                    Kind::Entity(Entity::class(entity_iri(
+                        &mut attrs,
+                        &base,
+                        &self.prefixes,
+                    )?))
+                }
+                Some(
+                    Kind::ClassAssertion(Some(_), None)
+                    | Kind::Properties(PropertyAxiom::Assertion(Some(_), [_, None])),
+                ) => {
+                    if local.as_ref() != "NamedIndividual" {
+                        return Err(Error::Unsupported("anonymous individual"));
+                    }
                     Kind::NamedIndividual(entity_iri(&mut attrs, &base, &self.prefixes)?)
                 }
-                "AnonymousIndividual" => return Err(Error::Unsupported("anonymous individual")),
-                _ => return Err(Error::Syntax("expected named individual")),
-            },
-            Some(Kind::ClassAssertion(..)) => {
-                return Err(Error::Syntax(
-                    "expected class followed by one named individual",
-                ));
-            }
-            Some(Kind::Properties(PropertyAxiom::ClassRelation {
-                property: Some(_),
-                class: None,
-                ..
-            })) => {
-                if local.as_ref() != "Class" {
-                    return Err(Error::Unsupported("domain or range class expression"));
+                Some(Kind::Classes(form, operands)) => {
+                    form.check_operand_limit(operands.len(), self.config.max_class_operands)?;
+                    class_expression(local.as_ref(), &mut attrs, &base, &self.prefixes)?
                 }
-                let iri = entity_iri(&mut attrs, &base, &self.prefixes)?;
-                Kind::Entity(Entity::class(iri))
-            }
-            Some(Kind::Properties(axiom)) => {
-                let tag = local.as_ref();
-                if tag == "Annotation" {
-                    return Err(Error::Unsupported("axiom annotation"));
+                Some(Kind::Properties(PropertyAxiom::ClassRelation {
+                    property: Some(_),
+                    class: None,
+                    ..
+                })) => class_expression(local.as_ref(), &mut attrs, &base, &self.prefixes)?,
+                Some(Kind::ValueRestriction { property: None, .. })
+                | Some(Kind::SelfRestriction(None)) => {
+                    property_expression(local.as_ref(), &mut attrs, &base, &self.prefixes)?
                 }
-                if !axiom.accepts_operand() {
-                    return Err(Error::Syntax("too many object property operands"));
+                Some(Kind::ValueRestriction {
+                    individual: None, ..
+                }) if local.as_ref() == "NamedIndividual" => {
+                    Kind::NamedIndividual(entity_iri(&mut attrs, &base, &self.prefixes)?)
                 }
-                match tag {
-                    "ObjectPropertyChain"
-                        if matches!(axiom, PropertyAxiom::Subproperty(None, None)) =>
-                    {
-                        Kind::PropertyChain(Vec::new())
+                Some(Kind::ValueRestriction { .. } | Kind::SelfRestriction(_)) => {
+                    return Err(Error::Syntax("invalid has-value or has-self operands"));
+                }
+                Some(Kind::Restriction { property: None, .. }) => {
+                    property_expression(local.as_ref(), &mut attrs, &base, &self.prefixes)?
+                }
+                Some(Kind::Restriction { filler: None, .. }) => {
+                    class_expression(local.as_ref(), &mut attrs, &base, &self.prefixes)?
+                }
+                Some(Kind::Restriction { .. }) => {
+                    return Err(Error::Syntax("too many restriction operands"));
+                }
+                Some(Kind::Annotation { property: None, .. })
+                    if local.as_ref() == "AnnotationProperty" =>
+                {
+                    Kind::AnnotationProperty(entity_iri(&mut attrs, &base, &self.prefixes)?)
+                }
+                Some(Kind::Annotation {
+                    property: Some(_),
+                    value: None,
+                }) => match local.as_ref() {
+                    "IRI" => Kind::TextValue(TextKind::Iri, String::new()),
+                    "AbbreviatedIRI" => Kind::TextValue(TextKind::AbbreviatedIri, String::new()),
+                    "Literal" => {
+                        let datatype = attrs
+                            .remove("datatypeIRI")
+                            .map(|v| resolve(&v, &base))
+                            .transpose()?;
+                        let language = attrs.remove("xml:lang");
+                        if datatype.is_some() && language.is_some() {
+                            return Err(Error::Syntax("literal datatype and language conflict"));
+                        }
+                        Kind::TextValue(TextKind::Literal { datatype, language }, String::new())
                     }
-                    _ => property_expression(tag, &mut attrs, &base, &self.prefixes)?,
+                    "AnonymousIndividual" => {
+                        let scope =
+                            self.config
+                                .blank_node_scope
+                                .clone()
+                                .ok_or(Error::Unsupported(
+                                    "anonymous individual requires caller scope",
+                                ))?;
+                        let label = attrs.required("nodeID")?;
+                        if !nc_name(&label) {
+                            return Err(Error::Syntax("nodeID must be an XML NCName"));
+                        }
+                        let value = BlankNodeId::try_new(scope, label)
+                            .map_err(|_| Error::Syntax("invalid anonymous nodeID"))?;
+                        Kind::AnnotationValue(AnnotationValue::AnonymousIndividual(value))
+                    }
+                    _ => return Err(Error::Syntax("annotation value required")),
+                },
+                Some(Kind::Annotation { .. }) => {
+                    return Err(Error::Syntax(
+                        "annotation property then exactly one value required",
+                    ));
                 }
-            }
-            Some(Kind::PropertyChain(members)) => {
-                let limit = self.config.max_property_chain;
-                if members.len() == limit {
-                    return Err(Error::PropertyChainLimit { limit });
+                Some(Kind::Properties(axiom)) => {
+                    let tag = local.as_ref();
+                    if tag == "Annotation" {
+                        return Err(Error::Unsupported("axiom annotation"));
+                    }
+                    if !axiom.accepts_operand() {
+                        return Err(Error::Syntax("too many object property operands"));
+                    }
+                    match tag {
+                        "ObjectPropertyChain"
+                            if matches!(axiom, PropertyAxiom::Subproperty(None, None)) =>
+                        {
+                            Kind::PropertyChain(Vec::new())
+                        }
+                        _ => property_expression(tag, &mut attrs, &base, &self.prefixes)?,
+                    }
                 }
-                property_expression(local.as_ref(), &mut attrs, &base, &self.prefixes)?
+                Some(Kind::PropertyChain(members)) => {
+                    let limit = self.config.max_property_chain;
+                    if members.len() == limit {
+                        return Err(Error::PropertyChainLimit { limit });
+                    }
+                    property_expression(local.as_ref(), &mut attrs, &base, &self.prefixes)?
+                }
+                Some(Kind::InverseProperty(None)) if local.as_ref() == "ObjectProperty" => {
+                    Kind::NamedProperty(entity_iri(&mut attrs, &base, &self.prefixes)?)
+                }
+                Some(Kind::InverseProperty(_)) => {
+                    return Err(Error::Syntax("ObjectInverseOf expects one named property"));
+                }
+                Some(Kind::Declaration(_)) => {
+                    return Err(Error::Syntax("too many axiom operands"));
+                }
+                Some(_) => return Err(Error::Syntax("unexpected nested element")),
             }
-            Some(Kind::InverseProperty(None)) if local.as_ref() == "ObjectProperty" => {
-                Kind::NamedProperty(entity_iri(&mut attrs, &base, &self.prefixes)?)
-            }
-            Some(Kind::InverseProperty(_)) => {
-                return Err(Error::Syntax("ObjectInverseOf expects one named property"));
-            }
-            Some(Kind::Declaration(_)) => {
-                return Err(Error::Syntax("too many axiom operands"));
-            }
-            Some(_) => return Err(Error::Syntax("unexpected nested element")),
         };
         attrs.exhausted()?;
-        self.frames.push(Frame { base, kind });
+        self.frames.push(Frame {
+            base,
+            kind,
+            annotations: Vec::new(),
+            operands_started: false,
+        });
         Ok(output)
     }
 
@@ -274,6 +403,7 @@ impl<'a> Machine<'a> {
             .frames
             .pop()
             .ok_or(Error::Syntax("unmatched end element"))?;
+        let annotations = AxiomAnnotations::new(frame.annotations);
         let event = match frame.kind {
             Kind::Root(_) => return Ok(None),
             Kind::Prefix { name, iri } => {
@@ -309,7 +439,11 @@ impl<'a> Machine<'a> {
             }
             Kind::NamedIndividual(iri) => {
                 match self.frames.last_mut().map(|frame| &mut frame.kind) {
-                    Some(Kind::ClassAssertion(Some(_), slot @ None))
+                    Some(Kind::ValueRestriction {
+                        individual: slot @ None,
+                        property: Some(_),
+                    })
+                    | Some(Kind::ClassAssertion(Some(_), slot @ None))
                     | Some(Kind::Properties(PropertyAxiom::Assertion(
                         Some(_),
                         [slot @ None, _] | [_, slot @ None],
@@ -321,6 +455,97 @@ impl<'a> Machine<'a> {
                 return Ok(None);
             }
             Kind::Properties(axiom) => OntologyEvent::Axiom(Box::new(axiom.finish()?)),
+            Kind::ValueRestriction {
+                property: Some(property),
+                individual: Some(individual),
+            } => {
+                self.push_class(ClassExpression::object_has_value(
+                    property,
+                    owl_structural_model::Individual::named(individual),
+                ))?;
+                return Ok(None);
+            }
+            Kind::SelfRestriction(Some(property)) => {
+                self.push_class(ClassExpression::object_has_self(property))?;
+                return Ok(None);
+            }
+            Kind::ValueRestriction { .. } | Kind::SelfRestriction(None) => {
+                return Err(Error::Syntax(
+                    "incomplete has-value or has-self restriction",
+                ));
+            }
+            Kind::Restriction {
+                some,
+                property: Some(property),
+                filler: Some(filler),
+            } => {
+                self.push_class(if some {
+                    ClassExpression::object_some_values_from(property, filler)
+                } else {
+                    ClassExpression::object_all_values_from(property, filler)
+                })?;
+                return Ok(None);
+            }
+            Kind::Restriction { .. } => {
+                return Err(Error::Syntax("restriction requires property then filler"));
+            }
+            Kind::Annotation {
+                property: Some(property),
+                value: Some(value),
+            } => {
+                let annotation = Annotation::new(property, value).with_annotations(annotations);
+                self.frames
+                    .last_mut()
+                    .ok_or(Error::Syntax("annotation outside axiom"))?
+                    .annotations
+                    .push(annotation);
+                return Ok(None);
+            }
+            Kind::Annotation { .. } => return Err(Error::Syntax("incomplete annotation")),
+            Kind::AnnotationProperty(property) => {
+                let Some(Kind::Annotation {
+                    property: slot @ None,
+                    ..
+                }) = self.frames.last_mut().map(|f| &mut f.kind)
+                else {
+                    return Err(Error::Syntax("annotation property outside annotation"));
+                };
+                *slot = Some(property);
+                return Ok(None);
+            }
+            Kind::TextValue(kind, text) => {
+                let value = match kind {
+                    TextKind::Iri => AnnotationValue::Iri(resolve(&text, &frame.base)?),
+                    TextKind::AbbreviatedIri => {
+                        let mut attrs = Attributes::default();
+                        attrs.0.insert(
+                            "abbreviatedIRI".to_owned(),
+                            text.trim_matches(xml_space).to_owned(),
+                        );
+                        AnnotationValue::Iri(entity_iri(&mut attrs, &frame.base, &self.prefixes)?)
+                    }
+                    TextKind::Literal { datatype, language } => {
+                        let literal = match (datatype, language) {
+                            (Some(datatype), None) => OwlLiteral::typed(text, datatype)
+                                .map_err(|_| Error::Syntax("invalid typed literal metadata"))?,
+                            (None, Some(language)) => OwlLiteral::language_tagged(
+                                text,
+                                rdf_structural_model::LanguageTag::try_new(language)
+                                    .map_err(|_| Error::Syntax("invalid language tag"))?,
+                            ),
+                            (None, None) => OwlLiteral::string(text),
+                            _ => return Err(Error::Syntax("literal metadata conflict")),
+                        };
+                        AnnotationValue::Literal(literal)
+                    }
+                };
+                self.push_annotation_value(value)?;
+                return Ok(None);
+            }
+            Kind::AnnotationValue(value) => {
+                self.push_annotation_value(value)?;
+                return Ok(None);
+            }
             Kind::PropertyChain(members) => {
                 let chain = ObjectPropertyChain::try_new(members)
                     .map_err(|_| Error::Syntax("at least two object property chain members"))?;
@@ -354,7 +579,14 @@ impl<'a> Machine<'a> {
             Kind::Entity(entity) => {
                 match self.frames.last_mut().map(|frame| &mut frame.kind) {
                     Some(Kind::Declaration(slot)) => *slot = Some(entity),
-                    Some(Kind::Classes(_, operands)) => operands.push(entity.iri().clone()),
+                    Some(Kind::Classes(_, operands)) => {
+                        operands.push(ClassExpression::named(entity.iri().clone()))
+                    }
+                    Some(Kind::Restriction {
+                        filler: slot @ None,
+                        property: Some(_),
+                        ..
+                    }) => *slot = Some(ClassExpression::named(entity.iri().clone())),
                     Some(Kind::ClassAssertion(slot @ None, None)) => {
                         *slot = Some(entity.iri().clone())
                     }
@@ -362,25 +594,81 @@ impl<'a> Machine<'a> {
                         class: slot @ None,
                         ..
                     })) => {
-                        *slot = Some(entity.iri().clone());
+                        *slot = Some(ClassExpression::named(entity.iri().clone()));
                     }
                     _ => return Err(Error::Syntax("entity outside axiom")),
                 }
                 return Ok(None);
             }
         };
-        Ok(Some(event))
+        Ok(Some(match event {
+            OntologyEvent::Axiom(axiom) => {
+                OntologyEvent::Axiom(Box::new(axiom.with_annotations(annotations)))
+            }
+            other => other,
+        }))
     }
 
     fn push_property<E>(&mut self, property: ObjectPropertyExpression) -> Result<(), Error<E>> {
         match self.frames.last_mut().map(|frame| &mut frame.kind) {
             Some(Kind::Properties(axiom)) => axiom.push(property),
+            Some(
+                Kind::ValueRestriction {
+                    property: slot @ None,
+                    ..
+                }
+                | Kind::SelfRestriction(slot @ None),
+            ) => {
+                *slot = Some(property);
+                Ok(())
+            }
+            Some(Kind::Restriction {
+                property: slot @ None,
+                ..
+            }) => {
+                *slot = Some(property);
+                Ok(())
+            }
             Some(Kind::PropertyChain(members)) => {
                 members.push(property);
                 Ok(())
             }
             _ => Err(Error::Syntax("unexpected object property expression")),
         }
+    }
+
+    fn push_class<E>(&mut self, value: ClassExpression) -> Result<(), Error<E>> {
+        match self.frames.last_mut().map(|f| &mut f.kind) {
+            Some(Kind::Classes(_, members)) => members.push(value),
+            Some(Kind::Restriction {
+                property: Some(_),
+                filler: slot @ None,
+                ..
+            }) => *slot = Some(value),
+            Some(Kind::Properties(PropertyAxiom::ClassRelation {
+                class: slot @ None, ..
+            })) => *slot = Some(value),
+            _ => return Err(Error::Syntax("unexpected class expression")),
+        }
+        Ok(())
+    }
+    fn push_annotation_value<E>(&mut self, value: AnnotationValue) -> Result<(), Error<E>> {
+        let Some(Kind::Annotation {
+            property: Some(_),
+            value: slot @ None,
+        }) = self.frames.last_mut().map(|f| &mut f.kind)
+        else {
+            return Err(Error::Syntax("unexpected annotation value"));
+        };
+        *slot = Some(value);
+        Ok(())
+    }
+    pub(crate) fn in_text(&self) -> bool {
+        self.in_import()
+            || matches!(
+                self.frames.last().map(|f| &f.kind),
+                Some(Kind::TextValue(..))
+            )
     }
 
     pub(crate) fn in_import(&self) -> bool {
@@ -400,7 +688,7 @@ impl<'a> Machine<'a> {
     pub(crate) fn append<E>(&mut self, text: &str) -> Result<(), Error<E>> {
         check_text(text)?;
         if let Some(Frame {
-            kind: Kind::Import(content),
+            kind: Kind::Import(content) | Kind::TextValue(_, content),
             ..
         }) = self.frames.last_mut()
         {
@@ -424,7 +712,7 @@ enum PropertyAxiom {
     ClassRelation {
         is_domain: bool,
         property: Option<ObjectPropertyExpression>,
-        class: Option<Iri<String>>,
+        class: Option<ClassExpression>,
     },
     Characteristic(PropertyAxiomBuilder, Option<ObjectPropertyExpression>),
     InversePair([Option<ObjectPropertyExpression>; 2]),
@@ -505,13 +793,13 @@ impl PropertyAxiom {
                 if is_domain {
                     Ok(Axiom::ObjectPropertyDomain {
                         property,
-                        domain: ClassExpression::named(class),
+                        domain: class,
                         annotations,
                     })
                 } else {
                     Ok(Axiom::ObjectPropertyRange {
                         property,
-                        range: ClassExpression::named(class),
+                        range: class,
                         annotations,
                     })
                 }
@@ -535,6 +823,30 @@ impl PropertyAxiom {
             }),
             _ => Err(Error::Syntax("missing object property operand")),
         }
+    }
+}
+
+fn class_expression<E>(
+    tag: &str,
+    attrs: &mut Attributes,
+    base: &Iri<String>,
+    prefixes: &BTreeMap<String, Iri<String>>,
+) -> Result<Kind, Error<E>> {
+    match tag {
+        "Class" => Ok(Kind::Entity(Entity::class(entity_iri(
+            attrs, base, prefixes,
+        )?))),
+        "ObjectHasValue" => Ok(Kind::ValueRestriction {
+            property: None,
+            individual: None,
+        }),
+        "ObjectHasSelf" => Ok(Kind::SelfRestriction(None)),
+        "ObjectSomeValuesFrom" | "ObjectAllValuesFrom" => Ok(Kind::Restriction {
+            some: tag == "ObjectSomeValuesFrom",
+            property: None,
+            filler: None,
+        }),
+        _ => Err(Error::Unsupported("class expression")),
     }
 }
 
@@ -572,9 +884,9 @@ impl Attributes {
                     local.as_ref().to_owned()
                 }
                 ResolveResult::Bound(namespace)
-                    if namespace.0 == XML && local.as_ref() == "base" =>
+                    if namespace.0 == XML && matches!(local.as_ref(), "base" | "lang") =>
                 {
-                    "xml:base".to_owned()
+                    format!("xml:{}", local.as_ref())
                 }
                 ResolveResult::Bound(namespace)
                     if namespace.0 == XSI && local.as_ref() == "schemaLocation" =>
@@ -686,4 +998,13 @@ pub(crate) fn check_text<E>(text: &str) -> Result<(), Error<E>> {
         return Err(Error::Syntax("invalid XML 1.0 character"));
     }
     Ok(())
+}
+
+// XML 1.0 Fifth Edition NameStartChar/NameChar, excluding the namespace colon.
+pub(super) fn nc_name(value: &str) -> bool {
+    fn start(c: char) -> bool {
+        matches!(c, 'A'..='Z' | '_' | 'a'..='z' | '\u{c0}'..='\u{d6}' | '\u{d8}'..='\u{f6}' | '\u{f8}'..='\u{2ff}' | '\u{370}'..='\u{37d}' | '\u{37f}'..='\u{1fff}' | '\u{200c}'..='\u{200d}' | '\u{2070}'..='\u{218f}' | '\u{2c00}'..='\u{2fef}' | '\u{3001}'..='\u{d7ff}' | '\u{f900}'..='\u{fdcf}' | '\u{fdf0}'..='\u{fffd}' | '\u{10000}'..='\u{effff}')
+    }
+    let mut chars = value.chars();
+    chars.next().is_some_and(start) && chars.all(|c| start(c) || matches!(c, '-' | '.' | '0'..='9' | '\u{b7}' | '\u{300}'..='\u{36f}' | '\u{203f}'..='\u{2040}'))
 }
