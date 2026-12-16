@@ -373,6 +373,18 @@ impl Encoder {
                 self.append(keyword)?;
                 self.append(">\n")
             }
+            Axiom::DataPropertyAssertion {
+                property,
+                source: Individual::Named(source),
+                value,
+                ..
+            } => {
+                self.append("<DataPropertyAssertion>")?;
+                self.entity(EntityKind::DataProperty, property)?;
+                self.entity(EntityKind::NamedIndividual, source)?;
+                self.literal(value)?;
+                self.append("</DataPropertyAssertion>\n")
+            }
             Axiom::ClassAssertion {
                 class: ClassExpression::Named(class),
                 individual: Individual::Named(individual),
@@ -483,35 +495,38 @@ impl Encoder {
                 self.attribute("nodeID", v.label())?;
                 self.append("/>")?;
             }
-            AnnotationValue::Literal(v) => {
-                check_text::<Infallible>(v.lexical())
-                    .map_err(|_| WriteError::Unsupported("XML character"))?;
-                self.append("<Literal")?;
-                match v.metadata().facets() {
-                    rdf_structural_model::LiteralFacets::None => {
-                        self.iri_attribute("datatypeIRI", v.metadata().datatype())?
-                    }
-                    rdf_structural_model::LiteralFacets::Language(tag) => {
-                        self.attribute("xml:lang", tag.as_str())?
-                    }
-                    rdf_structural_model::LiteralFacets::Directional { .. } => {
-                        return Err(WriteError::Unsupported(
-                            "directional literal has no OWL/XML representation",
-                        ));
-                    }
-                }
-                self.append(">")?;
-                // Character references preserve CR through XML line-ending normalization.
-                for piece in v.lexical().split_inclusive('\r') {
-                    self.escaped(piece.strip_suffix('\r').unwrap_or(piece))?;
-                    if piece.ends_with('\r') {
-                        self.append("&#13;")?;
-                    }
-                }
-                self.append("</Literal>")?;
-            }
+            AnnotationValue::Literal(v) => self.literal(v)?,
         }
         self.append("</Annotation>")
+    }
+
+    fn literal(&mut self, v: &owl_structural_model::OwlLiteral) -> Result<(), WriteError> {
+        check_text::<Infallible>(v.lexical())
+            .map_err(|_| WriteError::Unsupported("XML character"))?;
+        self.append("<Literal")?;
+        match v.metadata().facets() {
+            rdf_structural_model::LiteralFacets::None => {
+                self.iri_attribute("datatypeIRI", v.metadata().datatype())?
+            }
+            rdf_structural_model::LiteralFacets::Language(tag) => {
+                self.attribute("xml:lang", tag.as_str())?
+            }
+            rdf_structural_model::LiteralFacets::Directional { .. } => {
+                return Err(WriteError::Unsupported(
+                    "directional literal has no OWL/XML representation",
+                ));
+            }
+        }
+        self.append(">")?;
+        // Character references preserve CR through XML line-ending normalization.
+        for piece in v.lexical().split_inclusive('\r') {
+            self.escaped(piece.strip_suffix('\r').unwrap_or(piece))?;
+            if piece.ends_with('\r') {
+                self.append("&#13;")?;
+            }
+        }
+        self.append("</Literal>")?;
+        Ok(())
     }
 
     fn property_axiom<'a>(
