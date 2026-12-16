@@ -357,6 +357,22 @@ impl Encoder {
                 self.append(keyword)?;
                 self.append(">\n")
             }
+            Axiom::SameIndividual { individuals, .. }
+            | Axiom::DifferentIndividuals { individuals, .. } => {
+                let keyword = axiom.kind().functional_syntax_production();
+                self.append("<")?;
+                self.append(keyword)?;
+                self.append(">")?;
+                for individual in individuals.as_slice() {
+                    let Individual::Named(iri) = individual else {
+                        return Err(WriteError::Unsupported("anonymous individual"));
+                    };
+                    self.entity(EntityKind::NamedIndividual, iri)?;
+                }
+                self.append("</")?;
+                self.append(keyword)?;
+                self.append(">\n")
+            }
             Axiom::ClassAssertion {
                 class: ClassExpression::Named(class),
                 individual: Individual::Named(individual),
