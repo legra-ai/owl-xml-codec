@@ -317,6 +317,13 @@ impl Encoder {
                 operands.as_slice()
             }
             DataRange::DataComplementOf(operand) => std::slice::from_ref(operand.as_ref()),
+            DataRange::DataOneOf(literals) => {
+                self.append("<DataOneOf>")?;
+                for literal in literals.as_slice() {
+                    self.literal(literal)?;
+                }
+                return self.append("</DataOneOf>");
+            }
             _ => return Err(WriteError::Unsupported("data range production")),
         };
         let tag = range.kind().functional_syntax_production();

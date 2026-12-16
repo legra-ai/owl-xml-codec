@@ -62,6 +62,7 @@ enum Kind {
     },
     NamedRange(Iri<String>),
     CompoundRange(RangeOperator, Vec<DataRange>),
+    DataEnumeration(Vec<OwlLiteral>),
     IndividualRelation {
         same: bool,
         members: Vec<Individual>,
@@ -377,15 +378,7 @@ impl<'a> Machine<'a> {
                 Some(Kind::DataAssertion(_, Some(_), Some(_), None))
                     if local.as_ref() == "Literal" =>
                 {
-                    let datatype = attrs
-                        .remove("datatypeIRI")
-                        .map(|v| resolve(&v, &base))
-                        .transpose()?;
-                    let language = attrs.remove("xml:lang");
-                    if datatype.is_some() && language.is_some() {
-                        return Err(Error::Syntax("literal datatype and language conflict"));
-                    }
-                    Kind::TextValue(TextKind::Literal { datatype, language }, String::new())
+                    literal_frame(&mut attrs, &base)?
                 }
                 Some(Kind::DataAssertion(..)) => {
                     return Err(Error::Syntax(
@@ -438,11 +431,18 @@ impl<'a> Machine<'a> {
                         "DataComplementOf" => {
                             Kind::CompoundRange(RangeOperator::Complement, Vec::new())
                         }
-                        "DataOneOf" | "DatatypeRestriction" => {
+                        "DataOneOf" => Kind::DataEnumeration(Vec::new()),
+                        "DatatypeRestriction" => {
                             return Err(Error::Unsupported("data range production"));
                         }
                         _ => return Err(Error::Syntax("expected data range operand")),
                     }
+                }
+                Some(Kind::DataEnumeration(_)) if local.as_ref() == "Literal" => {
+                    literal_frame(&mut attrs, &base)?
+                }
+                Some(Kind::DataEnumeration(_)) => {
+                    return Err(Error::Syntax("expected DataOneOf literal"));
                 }
                 Some(Kind::RangeAxiom { .. }) => {
                     return Err(Error::Syntax("excess range axiom operand"));
@@ -539,17 +539,7 @@ impl<'a> Machine<'a> {
                 }) => match local.as_ref() {
                     "IRI" => Kind::TextValue(TextKind::Iri, String::new()),
                     "AbbreviatedIRI" => Kind::TextValue(TextKind::AbbreviatedIri, String::new()),
-                    "Literal" => {
-                        let datatype = attrs
-                            .remove("datatypeIRI")
-                            .map(|v| resolve(&v, &base))
-                            .transpose()?;
-                        let language = attrs.remove("xml:lang");
-                        if datatype.is_some() && language.is_some() {
-                            return Err(Error::Syntax("literal datatype and language conflict"));
-                        }
-                        Kind::TextValue(TextKind::Literal { datatype, language }, String::new())
-                    }
+                    "Literal" => literal_frame(&mut attrs, &base)?,
                     "AnonymousIndividual" => {
                         let scope =
                             self.config
@@ -704,6 +694,12 @@ impl<'a> Machine<'a> {
             Kind::RangeAxiom { .. } => return Err(Error::Syntax("incomplete range axiom")),
             Kind::NamedRange(iri) => {
                 self.push_range(DataRange::datatype(iri))?;
+                return Ok(None);
+            }
+            Kind::DataEnumeration(literals) => {
+                let range = DataRange::data_one_of(literals)
+                    .map_err(|_| Error::Syntax("DataOneOf requires at least one literal"))?;
+                self.push_range(range)?;
                 return Ok(None);
             }
             Kind::CompoundRange(operator, operands) => {
@@ -867,6 +863,15 @@ impl<'a> Machine<'a> {
                         return Err(Error::Syntax("expected assertion literal"));
                     };
                     *slot = Some(Box::new(literal));
+                    return Ok(None);
+                }
+                if let Some(Kind::DataEnumeration(literals)) =
+                    self.frames.last_mut().map(|frame| &mut frame.kind)
+                {
+                    let AnnotationValue::Literal(literal) = value else {
+                        return Err(Error::Syntax("expected DataOneOf literal"));
+                    };
+                    literals.push(literal);
                     return Ok(None);
                 }
                 self.push_annotation_value(value)?;
@@ -1289,6 +1294,21 @@ impl Attributes {
             Err(Error::Unsupported("attribute"))
         }
     }
+}
+
+fn literal_frame<E>(attrs: &mut Attributes, base: &Iri<String>) -> Result<Kind, Error<E>> {
+    let datatype = attrs
+        .remove("datatypeIRI")
+        .map(|value| resolve(&value, base))
+        .transpose()?;
+    let language = attrs.remove("xml:lang");
+    if datatype.is_some() && language.is_some() {
+        return Err(Error::Syntax("literal datatype and language conflict"));
+    }
+    Ok(Kind::TextValue(
+        TextKind::Literal { datatype, language },
+        String::new(),
+    ))
 }
 
 fn entity_iri<E>(
