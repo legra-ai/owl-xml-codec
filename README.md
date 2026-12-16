@@ -25,7 +25,11 @@ anonymous individuals. The same individual syntax works in `SameIndividual`,
 document scope with `Config::with_blank_node_scope` before reading anonymous
 individuals. The writer requires a single shared blank-node scope per document. IRIs follow inherited
 `xml:base`, and abbreviated IRIs expand through that document's declarations.
-Prefix names and abbreviated local parts follow the Unicode OWL/XML grammar.
+Prefix names and abbreviated local parts follow the OWL 2 grammar (SPARQL 1.0
+`PN_PREFIX` and a non-empty `PN_LOCAL`, no escapes), implemented by the
+[`iri-namespace`](https://crates.io/crates/iri-namespace) `PrefixMap` with
+`NameSyntax::OwlXml`. Prefix names are typed `PrefixLabel`s; a repeated or
+invalid declaration fails with a typed `PrefixDeclarationError`.
 Imports are delivered to the caller for resolution. Annotation assertions and
 annotation-property hierarchy, domain, and range axioms preserve their typed
 operands and leading axiom annotations. Anonymous annotation subjects and
@@ -70,9 +74,12 @@ are normalized before comparing names or applying scope. Full conformance suite
 qualification remains open.
 
 `OwlXmlWriter` writes the same ontology event subset. It emits UTF-8 with the
-OWL namespace, escapes XML values, and writes absolute IRIs. It refuses IRIs
+OWL namespace, escapes XML values, and writes absolute IRIs. An entity or
+annotation IRI under a declared prefix is written as `abbreviatedIRI` or
+`<AbbreviatedIRI>`; one without a valid prefixed name falls back to `IRI` or
+`<IRI>`. It refuses IRIs
 whose identity would change on XML Base resolution. It preserves source order and repeated class list operands. It bounds each encoded
-event and the prefix names retained for duplicate detection. Each write
+event and the prefix declarations retained for abbreviation. Each write
 awaits the Tokio sink, and `finish` closes the document and flushes the sink.
 Invalid events fail before writing. Sink failures and cancelled writes stop
 the writer and can leave a partial event.

@@ -2,15 +2,18 @@
 
 use std::num::NonZeroUsize;
 
+use iri_namespace::{ExpansionError, PrefixLabel};
 use iri_rfc3987::Iri;
 use owl_structural_model::{Annotation, Axiom, OntologyId};
 
 mod document;
 mod event_input;
 mod local_entities;
+mod prefix_table;
 mod reader;
 mod writer;
 
+pub use prefix_table::PrefixDeclarationError;
 pub use reader::OwlXmlReader;
 pub use writer::{OwlXmlWriter, WriteError, WriteLimits};
 
@@ -88,7 +91,10 @@ impl Config {
 #[derive(Debug, PartialEq, Eq)]
 pub enum OntologyEvent {
     Ontology(OntologyId),
-    Prefix { name: String, iri: Iri<String> },
+    Prefix {
+        name: PrefixLabel<String>,
+        iri: Iri<String>,
+    },
     Import(Iri<String>),
     OntologyAnnotation(Box<Annotation>),
     Axiom(Box<Axiom>),
@@ -107,8 +113,10 @@ pub enum Error {
     EventLimit { limit: usize },
     #[error("OWL/XML import text exceeds the {limit}-byte budget")]
     ImportLimit { limit: usize },
-    #[error("OWL/XML prefix table exceeds {limit} declarations")]
-    PrefixLimit { limit: usize },
+    #[error(transparent)]
+    Prefix(#[from] PrefixDeclarationError),
+    #[error("invalid OWL/XML abbreviated IRI: {0}")]
+    AbbreviatedIri(#[source] ExpansionError),
     #[error("OWL/XML class axiom exceeds {limit} list operands")]
     ClassOperandLimit { limit: usize },
     #[error("OWL/XML individual list exceeds {limit} operands")]

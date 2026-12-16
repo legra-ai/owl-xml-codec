@@ -3,9 +3,10 @@ mod common;
 use common::read_all;
 use std::num::NonZeroUsize;
 
+use iri_namespace::{ExpansionError, PrefixLabel};
 use iri_rfc3987::Iri;
 use owl_structural_model::{Axiom, ClassExpression, Entity, OntologyId};
-use owl_xml_codec::{Config, Error, OntologyEvent, OwlXmlReader};
+use owl_xml_codec::{Config, Error, OntologyEvent, OwlXmlReader, PrefixDeclarationError};
 
 fn iri(value: &str) -> Iri<String> {
     Iri::parse_owned(value.into()).unwrap()
@@ -36,7 +37,7 @@ async fn streams_ontology_identity_imports_and_shared_axioms() {
                 iri("https://example.org/library/v1")
             )),
             OntologyEvent::Prefix {
-                name: "ex".into(),
+                name: PrefixLabel::try_new("ex".to_owned()).unwrap(),
                 iri: iri("https://example.org/terms#")
             },
             OntologyEvent::Import(iri("https://example.org/common")),
@@ -57,7 +58,6 @@ async fn checks_namespace_arity_and_unknown_prefixes() {
     for source in [
         r#"<Ontology xmlns="urn:wrong"/>"#,
         r#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><SubClassOf><Class IRI="urn:c"/></SubClassOf></Ontology>"#,
-        r#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><Declaration><Class abbreviatedIRI="undeclared:C"/></Declaration></Ontology>"#,
         r#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><Declaration><Class IRI="urn:c" abbreviatedIRI="x:C"/></Declaration></Ontology>"#,
     ] {
         assert!(matches!(
@@ -65,6 +65,11 @@ async fn checks_namespace_arity_and_unknown_prefixes() {
             Err(Error::Syntax(_))
         ));
     }
+    let undeclared = r#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><Declaration><Class abbreviatedIRI="undeclared:C"/></Declaration></Ontology>"#;
+    assert!(matches!(
+        read_all(undeclared.as_bytes(), &cfg).await,
+        Err(Error::AbbreviatedIri(ExpansionError::UnknownPrefix { prefix })) if prefix == "undeclared"
+    ));
 }
 
 #[tokio::test]
@@ -84,11 +89,11 @@ async fn refuses_unsupported_ontology_members_and_limits_prefix_state() {
     ));
     assert!(matches!(
         read_all(prefixes.as_slice(), &cfg).await,
-        Err(Error::PrefixLimit { limit: 1 })
+        Err(Error::Prefix(PrefixDeclarationError::Limit { limit: 1 }))
     ));
     assert!(matches!(
         read_all(duplicate.as_slice(), &cfg).await,
-        Err(Error::Syntax(_))
+        Err(Error::Prefix(PrefixDeclarationError::Duplicate { label, .. })) if label.as_str() == "one"
     ));
 }
 
@@ -141,23 +146,16 @@ async fn a_caller_that_stops_pulling_stops_reads_and_event_budget_is_independent
 }
 
 #[tokio::test]
-async fn permits_abbreviated_iris_with_an_empty_local_part() {
+async fn refuses_abbreviated_iris_with_an_empty_local_part() {
+    // OWL 2 `abbreviatedIRI` is SPARQL 1.0 `PNAME_LN`, whose `PN_LOCAL` is never empty.
     let source = br#"<Ontology xmlns="http://www.w3.org/2002/07/owl#">
       <Prefix name="" IRI="https://example.org/terms#"/>
       <Declaration><Class abbreviatedIRI=":"/></Declaration>
     </Ontology>"#;
-    let mut result = None;
-    for event in read_all(source.as_slice(), &config()).await.unwrap() {
-        if let OntologyEvent::Axiom(axiom) = event {
-            result = Some(axiom);
-        };
-    }
-    assert_eq!(
-        result,
-        Some(Box::new(Axiom::declaration(Entity::class(iri(
-            "https://example.org/terms#"
-        )))))
-    );
+    assert!(matches!(
+        read_all(source.as_slice(), &config()).await,
+        Err(Error::AbbreviatedIri(ExpansionError::InvalidLocalName(_)))
+    ));
 }
 
 #[tokio::test]
@@ -177,7 +175,8 @@ async fn unicode_abbreviations_enforce_distinct_prefix_and_local_boundaries() {
         );
         assert!(matches!(
             read_all(source.as_bytes(), &config()).await,
-            Err(Error::Syntax(_))
+            Err(Error::Prefix(PrefixDeclarationError::InvalidName(_))
+                | Error::AbbreviatedIri(ExpansionError::InvalidLocalName(_)))
         ));
     }
 }
