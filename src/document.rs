@@ -32,6 +32,8 @@ enum Kind {
     Import(String),
     Declaration(Option<Entity>),
     Classes(ClassAxiom, Vec<ClassExpression>),
+    NamedClass(Iri<String>),
+    BooleanClass(BooleanOperator, Vec<ClassExpression>),
     Restriction {
         some: bool,
         property: Option<ObjectPropertyExpression>,
@@ -61,7 +63,7 @@ enum Kind {
         range: Option<Box<DataRange>>,
     },
     NamedRange(Iri<String>),
-    CompoundRange(RangeOperator, Vec<DataRange>),
+    CompoundRange(BooleanOperator, Vec<DataRange>),
     DataEnumeration(Vec<OwlLiteral>),
     DatatypeRestriction(Option<Iri<String>>, Vec<FacetRestriction>),
     FacetRestriction(Iri<String>, Option<Box<OwlLiteral>>),
@@ -80,7 +82,7 @@ enum Kind {
     Entity(Entity),
 }
 
-enum RangeOperator {
+enum BooleanOperator {
     Intersection,
     Union,
     Complement,
@@ -418,7 +420,7 @@ impl<'a> Machine<'a> {
                 }
                 Some(Kind::RangeAxiom { range: None, .. } | Kind::CompoundRange(..)) => {
                     if matches!(self.frames.last().map(|frame| &frame.kind),
-                        Some(Kind::CompoundRange(RangeOperator::Complement, operands)) if !operands.is_empty())
+                        Some(Kind::CompoundRange(BooleanOperator::Complement, operands)) if !operands.is_empty())
                     {
                         return Err(Error::Syntax("DataComplementOf requires one operand"));
                     }
@@ -427,11 +429,11 @@ impl<'a> Machine<'a> {
                             Kind::NamedRange(entity_iri(&mut attrs, &base, &self.prefixes)?)
                         }
                         "DataIntersectionOf" => {
-                            Kind::CompoundRange(RangeOperator::Intersection, Vec::new())
+                            Kind::CompoundRange(BooleanOperator::Intersection, Vec::new())
                         }
-                        "DataUnionOf" => Kind::CompoundRange(RangeOperator::Union, Vec::new()),
+                        "DataUnionOf" => Kind::CompoundRange(BooleanOperator::Union, Vec::new()),
                         "DataComplementOf" => {
-                            Kind::CompoundRange(RangeOperator::Complement, Vec::new())
+                            Kind::CompoundRange(BooleanOperator::Complement, Vec::new())
                         }
                         "DataOneOf" => Kind::DataEnumeration(Vec::new()),
                         "DatatypeRestriction" => Kind::DatatypeRestriction(None, Vec::new()),
@@ -522,6 +524,12 @@ impl<'a> Machine<'a> {
                 }
                 Some(Kind::Classes(form, operands)) => {
                     form.check_operand_limit(operands.len(), self.config.max_class_operands)?;
+                    class_expression(local.as_ref(), &mut attrs, &base, &self.prefixes)?
+                }
+                Some(Kind::BooleanClass(operator, operands)) => {
+                    if matches!(operator, BooleanOperator::Complement) && !operands.is_empty() {
+                        return Err(Error::Syntax("ObjectComplementOf requires one operand"));
+                    }
                     class_expression(local.as_ref(), &mut attrs, &base, &self.prefixes)?
                 }
                 Some(Kind::Properties(PropertyAxiom::ClassRelation {
@@ -659,6 +667,29 @@ impl<'a> Machine<'a> {
             }
             Kind::Declaration(None) => return Err(Error::Syntax("missing declaration operand")),
             Kind::Classes(form, operands) => OntologyEvent::Axiom(Box::new(form.finish(operands)?)),
+            Kind::NamedClass(iri) => {
+                self.push_class(ClassExpression::named(iri))?;
+                return Ok(None);
+            }
+            Kind::BooleanClass(operator, operands) => {
+                let class = match operator {
+                    BooleanOperator::Intersection => {
+                        ClassExpression::object_intersection_of(operands)
+                    }
+                    BooleanOperator::Union => ClassExpression::object_union_of(operands),
+                    BooleanOperator::Complement => {
+                        let [operand]: [_; 1] = operands.try_into().map_err(|_| {
+                            Error::Syntax("ObjectComplementOf requires one operand")
+                        })?;
+                        Ok(ClassExpression::object_complement_of(operand))
+                    }
+                }
+                .map_err(|_| {
+                    Error::Syntax("boolean class expression requires at least two operands")
+                })?;
+                self.push_class(class)?;
+                return Ok(None);
+            }
             Kind::DataAssertion(negative, Some(property), Some(source), Some(value)) => {
                 let source = Individual::Named(source);
                 let annotations = AxiomAnnotations::empty();
@@ -748,9 +779,9 @@ impl<'a> Machine<'a> {
             }
             Kind::CompoundRange(operator, operands) => {
                 let range = match operator {
-                    RangeOperator::Intersection => DataRange::data_intersection_of(operands),
-                    RangeOperator::Union => DataRange::data_union_of(operands),
-                    RangeOperator::Complement => {
+                    BooleanOperator::Intersection => DataRange::data_intersection_of(operands),
+                    BooleanOperator::Union => DataRange::data_union_of(operands),
+                    BooleanOperator::Complement => {
                         let [operand]: [_; 1] = operands
                             .try_into()
                             .map_err(|_| Error::Syntax("DataComplementOf requires one operand"))?;
@@ -957,14 +988,6 @@ impl<'a> Machine<'a> {
             Kind::Entity(entity) => {
                 match self.frames.last_mut().map(|frame| &mut frame.kind) {
                     Some(Kind::Declaration(slot)) => *slot = Some(entity),
-                    Some(Kind::Classes(_, operands)) => {
-                        operands.push(ClassExpression::named(entity.iri().clone()))
-                    }
-                    Some(Kind::Restriction {
-                        filler: slot @ None,
-                        property: Some(_),
-                        ..
-                    }) => *slot = Some(ClassExpression::named(entity.iri().clone())),
                     Some(Kind::RangeAxiom {
                         head: slot @ None, ..
                     }) => *slot = Some(entity.iri().clone()),
@@ -985,12 +1008,6 @@ impl<'a> Machine<'a> {
                     }
                     Some(Kind::ClassAssertion(slot @ None, None)) => {
                         *slot = Some(entity.iri().clone())
-                    }
-                    Some(Kind::Properties(PropertyAxiom::ClassRelation {
-                        class: slot @ None,
-                        ..
-                    })) => {
-                        *slot = Some(ClassExpression::named(entity.iri().clone()));
                     }
                     _ => return Err(Error::Syntax("entity outside axiom")),
                 }
@@ -1046,7 +1063,7 @@ impl<'a> Machine<'a> {
 
     fn push_class<E>(&mut self, value: ClassExpression) -> Result<(), Error<E>> {
         match self.frames.last_mut().map(|f| &mut f.kind) {
-            Some(Kind::Classes(_, members)) => members.push(value),
+            Some(Kind::Classes(_, members) | Kind::BooleanClass(_, members)) => members.push(value),
             Some(Kind::Restriction {
                 property: Some(_),
                 filler: slot @ None,
@@ -1253,9 +1270,13 @@ fn class_expression<E>(
     prefixes: &BTreeMap<String, Iri<String>>,
 ) -> Result<Kind, Error<E>> {
     match tag {
-        "Class" => Ok(Kind::Entity(Entity::class(entity_iri(
-            attrs, base, prefixes,
-        )?))),
+        "Class" => Ok(Kind::NamedClass(entity_iri(attrs, base, prefixes)?)),
+        "ObjectIntersectionOf" => Ok(Kind::BooleanClass(
+            BooleanOperator::Intersection,
+            Vec::new(),
+        )),
+        "ObjectUnionOf" => Ok(Kind::BooleanClass(BooleanOperator::Union, Vec::new())),
+        "ObjectComplementOf" => Ok(Kind::BooleanClass(BooleanOperator::Complement, Vec::new())),
         "ObjectHasValue" => Ok(Kind::ValueRestriction {
             property: None,
             individual: None,

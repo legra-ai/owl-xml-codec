@@ -583,6 +583,13 @@ impl Encoder {
         }
         match expression {
             ClassExpression::Named(v) => self.entity(EntityKind::Class, v),
+            ClassExpression::ObjectIntersectionOf(operands)
+            | ClassExpression::ObjectUnionOf(operands) => {
+                self.boolean_class(expression, operands.as_slice(), depth)
+            }
+            ClassExpression::ObjectComplementOf(operand) => {
+                self.boolean_class(expression, std::slice::from_ref(operand.as_ref()), depth)
+            }
             ClassExpression::ObjectSomeValuesFrom { property, filler }
             | ClassExpression::ObjectAllValuesFrom { property, filler } => {
                 let name = expression.kind().functional_syntax_production();
@@ -611,6 +618,24 @@ impl Encoder {
             }
             _ => Err(WriteError::Unsupported("class expression")),
         }
+    }
+
+    fn boolean_class(
+        &mut self,
+        expression: &ClassExpression,
+        operands: &[ClassExpression],
+        depth: usize,
+    ) -> Result<(), WriteError> {
+        let tag = expression.kind().functional_syntax_production();
+        self.append("<")?;
+        self.append(tag)?;
+        self.append(">")?;
+        for operand in operands {
+            self.class_expression(operand, depth + 1)?;
+        }
+        self.append("</")?;
+        self.append(tag)?;
+        self.append(">")
     }
 
     fn annotation(&mut self, annotation: &Annotation, depth: usize) -> Result<(), WriteError> {
