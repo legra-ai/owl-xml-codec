@@ -14,7 +14,7 @@ defaults to at most 1024 members, configurable with
 `with_property_chain_limit`. The two object property domain and range
 axioms accept a named or inverse property and a named class.
 `ClassAssertion` accepts a named class and named individual.
-`ObjectPropertyAssertion` accepts named individuals and a named or inverse
+`ObjectPropertyAssertion` and `NegativeObjectPropertyAssertion` accept named individuals and a named or inverse
 property, preserving subject and object positions. IRIs follow inherited
 `xml:base`, and abbreviated IRIs expand through that document's declarations.
 Imports are delivered to the caller for resolution.
