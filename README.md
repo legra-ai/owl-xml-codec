@@ -10,7 +10,10 @@ object-property characteristic axioms accept named properties and
 `ObjectInverseOf` expressions. `SubObjectPropertyOf` and
 `InverseObjectProperties` support those same operands. The equivalent and
 disjoint object-property axioms preserve operand order and repetitions
-within the existing axiom-node limit. `SubObjectPropertyOf` also accepts ordered
+within the existing axiom-node limit. `HasKey` supports the codec's class
+expressions, followed by named or inverse object properties and named data
+properties in OWL/XML order. At least one property is required, and the
+existing axiom-node limit bounds the complete key. `SubObjectPropertyOf` also accepts ordered
 `ObjectPropertyChain` operands with named or inverse members. Reading a chain
 defaults to at most 1024 members, configurable with
 `with_property_chain_limit`. The two object property domain and range

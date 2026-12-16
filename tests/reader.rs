@@ -74,7 +74,7 @@ async fn checks_namespace_arity_and_unknown_prefixes() {
 async fn refuses_unsupported_axioms_and_limits_prefix_state() {
     let cfg = config().with_state_limits(limit(256), limit(1));
     let unsupported =
-        br#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><HasKey><Class IRI="urn:c"/><ObjectProperty IRI="urn:p"/></HasKey></Ontology>"#;
+        br#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><SubAnnotationPropertyOf><AnnotationProperty IRI="urn:p"/><AnnotationProperty IRI="urn:q"/></SubAnnotationPropertyOf></Ontology>"#;
     let prefixes = br#"<Ontology xmlns="http://www.w3.org/2002/07/owl#">
       <Prefix name="one" IRI="urn:one:"/><Prefix name="two" IRI="urn:two:"/>
     </Ontology>"#;
