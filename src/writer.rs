@@ -118,6 +118,14 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
                 output.append("</Import>\n")?;
                 Phase::Import
             }
+            (
+                Stage::Members(Phase::Prefix | Phase::Import | Phase::Annotation),
+                OntologyEvent::OntologyAnnotation(annotation),
+            ) => {
+                output.annotation(annotation, 1)?;
+                output.append("\n")?;
+                Phase::Annotation
+            }
             (Stage::Members(_), OntologyEvent::Axiom(axiom)) => {
                 output.axiom(axiom)?;
                 Phase::Axiom
@@ -130,7 +138,11 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
             OntologyEvent::Prefix { name, .. } => {
                 self.prefixes.insert(name.clone());
             }
-            OntologyEvent::Import(_) | OntologyEvent::Axiom(_) => self.prefixes.clear(),
+            OntologyEvent::Import(_)
+            | OntologyEvent::OntologyAnnotation(_)
+            | OntologyEvent::Axiom(_) => {
+                self.prefixes.clear();
+            }
             OntologyEvent::Ontology(_) => {}
         }
         self.stage = Stage::Members(next);

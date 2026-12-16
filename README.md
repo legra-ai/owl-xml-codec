@@ -34,7 +34,9 @@ axiom list operands have separate limits. The default class list limit is
 of source read-ahead. Use a transactional sink if a later parse error must
 roll back previously accepted events.
 
-Ontology-level annotations and other unlisted productions remain outside the reader slice. Unsupported input produces a
+Ontology annotations are emitted as `OntologyEvent::OntologyAnnotation`
+between imports and axioms. They use the same nested annotation, scope, and
+size limits as axiom annotations. Unlisted productions remain outside the reader slice. Unsupported input produces a
 typed error. Full conformance suite qualification remains open.
 
 `OwlXmlWriter` writes the same ontology event subset. It emits UTF-8 with the
