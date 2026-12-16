@@ -8,9 +8,12 @@ use std::{
     task::{Context, Poll},
 };
 
+use iri_namespace::PrefixLabel;
 use iri_rfc3987::Iri;
 use owl_structural_model::{Axiom, ClassExpression, Entity, EntityKind, OntologyId};
-use owl_xml_codec::{Config, OntologyEvent, OwlXmlWriter, WriteError, WriteLimits};
+use owl_xml_codec::{
+    Config, OntologyEvent, OwlXmlWriter, PrefixDeclarationError, WriteError, WriteLimits,
+};
 use tokio::io::{AsyncReadExt, AsyncWrite, duplex};
 
 fn limit(n: usize) -> NonZeroUsize {
@@ -30,7 +33,7 @@ fn limits(event_bytes: usize, prefixes: usize) -> WriteLimits {
 
 fn prefix(name: &str, namespace: &str) -> OntologyEvent {
     OntologyEvent::Prefix {
-        name: name.into(),
+        name: PrefixLabel::try_new(name.to_owned()).unwrap(),
         iri: iri(namespace),
     }
 }
@@ -92,7 +95,7 @@ async fn rejects_order_prefix_and_limit_violations_before_output() {
     ));
     assert!(matches!(
         writer.write_event(&prefix("bad.", "urn:ex:")).await,
-        Err(WriteError::PrefixDeclaration)
+        Err(WriteError::Prefix(PrefixDeclarationError::InvalidName(name))) if name == "bad."
     ));
     // Raw ampersands fit, but the required XML escapes do not.
     let over_budget = format!("urn:{}:", "&".repeat(20));
@@ -103,11 +106,13 @@ async fn rejects_order_prefix_and_limit_violations_before_output() {
     writer.write_event(&prefix("ex", "urn:ex:")).await.unwrap();
     assert!(matches!(
         writer.write_event(&prefix("ex", "urn:other:")).await,
-        Err(WriteError::PrefixDeclaration)
+        Err(WriteError::Prefix(PrefixDeclarationError::Duplicate { .. }))
     ));
     assert!(matches!(
         writer.write_event(&prefix("other", "urn:other:")).await,
-        Err(WriteError::PrefixLimit { limit: 1 })
+        Err(WriteError::Prefix(PrefixDeclarationError::Limit {
+            limit: 1
+        }))
     ));
     writer
         .write_event(&OntologyEvent::Import(iri("urn:import")))

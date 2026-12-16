@@ -1,5 +1,6 @@
-use std::{collections::BTreeSet, io, num::NonZeroUsize};
+use std::{io, num::NonZeroUsize};
 
+use iri_namespace::Abbreviation;
 use iri_rfc3987::{Iri, IriRef};
 use owl_structural_model::{
     Annotation, AnnotationSubject, AnnotationValue, Axiom, BlankNodeId, ClassExpression, DataRange,
@@ -8,8 +9,9 @@ use owl_structural_model::{
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use crate::{
-    OntologyEvent,
-    document::{OWL, Phase, check_text, nc_name, prefix_name},
+    OntologyEvent, PrefixDeclarationError,
+    document::{OWL, Phase, check_text},
+    prefix_table::{NcName, PrefixTable},
 };
 
 /// Limits on one encoded event and stored prefix declarations.
@@ -32,10 +34,8 @@ pub enum WriteError {
     Unsupported(&'static str),
     #[error("encoded OWL/XML event exceeds the {limit}-byte budget")]
     EventLimit { limit: usize },
-    #[error("OWL/XML prefix table exceeds {limit} declarations")]
-    PrefixLimit { limit: usize },
-    #[error("invalid or duplicate prefix declaration")]
-    PrefixDeclaration,
+    #[error(transparent)]
+    Prefix(#[from] PrefixDeclarationError),
     #[error("OWL/XML base resolution would change the absolute IRI")]
     IriResolution,
     #[error("writer stopped after an unsuccessful or interrupted sink operation")]
@@ -56,8 +56,7 @@ pub struct OwlXmlWriter<W> {
     sink: W,
     limits: WriteLimits,
     stage: Stage,
-    // bounded: capped by `WriteLimits::prefixes`.
-    prefixes: BTreeSet<String>,
+    prefixes: PrefixTable,
     stopped: bool,
     blank_scope: Option<Iri<String>>,
 }
@@ -68,7 +67,7 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
             sink,
             limits,
             stage: Stage::Header,
-            prefixes: BTreeSet::new(),
+            prefixes: PrefixTable::new(limits.prefixes),
             stopped: false,
             blank_scope: None,
         }
@@ -82,6 +81,7 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
             limit: self.limits.event_bytes.get(),
             reserved: 0,
             blank_scope: self.blank_scope.clone(),
+            prefixes: &self.prefixes,
         };
         let next = match (&self.stage, event) {
             (Stage::Header, OntologyEvent::Ontology(id)) => {
@@ -97,18 +97,10 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
                 Phase::Prefix
             }
             (Stage::Members(Phase::Prefix), OntologyEvent::Prefix { name, iri }) => {
-                output.check_size(name.len())?;
-                prefix_name(name).map_err(|_| WriteError::PrefixDeclaration)?;
-                if self.prefixes.contains(name) {
-                    return Err(WriteError::PrefixDeclaration);
-                }
-                if self.prefixes.len() == self.limits.prefixes {
-                    return Err(WriteError::PrefixLimit {
-                        limit: self.limits.prefixes,
-                    });
-                }
+                output.check_size(name.as_str().len())?;
+                self.prefixes.check(name)?;
                 output.append("<Prefix")?;
-                output.attribute("name", name)?;
+                output.attribute("name", name.as_str())?;
                 output.iri_attribute("IRI", iri)?;
                 output.append("/>\n")?;
                 Phase::Prefix
@@ -133,18 +125,13 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
             }
             _ => return Err(WriteError::Order),
         };
-        self.deliver(&output.bytes, false).await?;
-        self.blank_scope = output.blank_scope;
-        match event {
-            OntologyEvent::Prefix { name, .. } => {
-                self.prefixes.insert(name.clone());
-            }
-            OntologyEvent::Import(_)
-            | OntologyEvent::OntologyAnnotation(_)
-            | OntologyEvent::Axiom(_) => {
-                self.prefixes.clear();
-            }
-            OntologyEvent::Ontology(_) => {}
+        let Encoder {
+            bytes, blank_scope, ..
+        } = output;
+        self.deliver(&bytes, false).await?;
+        self.blank_scope = blank_scope;
+        if let OntologyEvent::Prefix { name, iri } = event {
+            self.prefixes.declare(name.clone(), iri.clone())?;
         }
         self.stage = Stage::Members(next);
         Ok(())
@@ -162,7 +149,7 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
             return Err(WriteError::EventLimit { limit });
         }
         self.deliver(CLOSE, true).await?;
-        self.prefixes.clear();
+        self.prefixes = PrefixTable::new(self.limits.prefixes);
         self.stage = Stage::Closed;
         Ok(())
     }
@@ -190,15 +177,16 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
     }
 }
 
-struct Encoder {
+struct Encoder<'p> {
     // bounded: one encoded event, capped by `WriteLimits::event_bytes`.
     bytes: Vec<u8>,
     limit: usize,
     reserved: usize,
     blank_scope: Option<Iri<String>>,
+    prefixes: &'p PrefixTable,
 }
 
-impl Encoder {
+impl Encoder<'_> {
     fn check_size(&self, bytes: usize) -> Result<(), WriteError> {
         if bytes > self.limit - self.reserved - self.bytes.len() {
             return Err(WriteError::EventLimit { limit: self.limit });
@@ -274,7 +262,14 @@ impl Encoder {
             EntityKind::AnnotationProperty => "AnnotationProperty",
             EntityKind::NamedIndividual => "NamedIndividual",
         })?;
-        self.iri_attribute("IRI", iri)?;
+        match self.prefixes.abbreviate(iri) {
+            abbreviation @ Abbreviation::Prefixed { .. } => {
+                self.attribute("abbreviatedIRI", &PrefixTable::render(&abbreviation))?;
+            }
+            Abbreviation::Relative(_) | Abbreviation::Full { .. } => {
+                self.iri_attribute("IRI", iri)?;
+            }
+        }
         self.append("/>")
     }
 
@@ -294,6 +289,7 @@ impl Encoder {
                 limit: self.limit,
                 reserved: self.bytes.len(),
                 blank_scope: self.blank_scope.clone(),
+                prefixes: self.prefixes,
             };
             for value in axiom.annotations().as_slice() {
                 annotation.annotation(value, 1)?;
@@ -803,6 +799,11 @@ impl Encoder {
     }
 
     fn annotation_iri(&mut self, value: &Iri<String>) -> Result<(), WriteError> {
+        if let abbreviation @ Abbreviation::Prefixed { .. } = self.prefixes.abbreviate(value) {
+            self.append("<AbbreviatedIRI>")?;
+            self.escaped(&PrefixTable::render(&abbreviation))?;
+            return self.append("</AbbreviatedIRI>");
+        }
         self.append("<IRI>")?;
         self.iri(value)?;
         self.append("</IRI>")
@@ -817,7 +818,7 @@ impl Encoder {
 
     fn anonymous_individual(&mut self, value: &BlankNodeId) -> Result<(), WriteError> {
         self.check_size(value.scope().as_str().len())?;
-        if !nc_name(value.label()) {
+        if !NcName::is_valid(value.label()) {
             return Err(WriteError::Unsupported("nodeID must be an XML NCName"));
         }
         if self

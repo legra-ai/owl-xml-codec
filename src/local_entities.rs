@@ -4,7 +4,8 @@ use quick_xml::escape::resolve_predefined_entity;
 
 use crate::{
     Error,
-    document::{check_text, nc_name, xml_space},
+    document::{check_text, xml_space},
+    prefix_table::NcName,
 };
 
 /// The supported internal subset contains only text-only general entities.
@@ -22,8 +23,8 @@ impl LocalEntities {
             .unwrap_or(input.len());
         let (root, rest) = input.split_at(name_end);
         let valid_name = match root.split_once(':') {
-            Some((prefix, local)) => nc_name(prefix) && nc_name(local),
-            None => nc_name(root),
+            Some((prefix, local)) => NcName::is_valid(prefix) && NcName::is_valid(local),
+            None => NcName::is_valid(root),
         };
         if !valid_name {
             return Err(Error::Syntax("invalid DOCTYPE root name"));
@@ -108,7 +109,7 @@ fn entity_name(declaration: &str) -> Result<(&str, &str), Error> {
     let (name, rest) = trimmed
         .split_once(xml_space)
         .ok_or(Error::Syntax("expected XML entity name and value"))?;
-    if !nc_name(name) {
+    if !NcName::is_valid(name) {
         return Err(Error::Syntax("invalid XML entity name"));
     }
     Ok((name, rest.trim_start_matches(xml_space)))

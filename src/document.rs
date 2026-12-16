@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use iri_namespace::PrefixLabel;
 use iri_rfc3987::{Iri, IriRef};
 use owl_structural_model::{
     Annotation, AnnotationSubject, AnnotationValue, Axiom, AxiomAnnotations, BlankNodeId,
@@ -11,7 +12,11 @@ use quick_xml::XmlVersion;
 use quick_xml::events::BytesStart;
 use quick_xml::name::{Namespace, NamespaceResolver, PrefixDeclaration, ResolveResult};
 
-use crate::{Config, Error, OntologyEvent, local_entities::LocalEntities};
+use crate::{
+    Config, Error, OntologyEvent,
+    local_entities::LocalEntities,
+    prefix_table::{NcName, PrefixTable},
+};
 
 pub(super) const OWL: &str = "http://www.w3.org/2002/07/owl#";
 const XML: &str = "http://www.w3.org/XML/1998/namespace";
@@ -27,7 +32,7 @@ struct Frame {
 enum Kind {
     Root(Phase),
     Prefix {
-        name: String,
+        name: PrefixLabel<String>,
         iri: Iri<String>,
     },
     Import(String),
@@ -222,18 +227,17 @@ pub(crate) struct Machine {
     // bounded: one frame per open element, capped by the nesting depth limit;
     // frames hold the one axiom under construction, capped by the axiom node limit.
     frames: Vec<Frame>,
-    // bounded: capped by the configured prefix declaration limit.
-    prefixes: BTreeMap<String, Iri<String>>,
+    prefixes: PrefixTable,
     axiom_nodes: usize,
 }
 
 impl Machine {
     pub(crate) fn new(config: Config) -> Self {
         Self {
+            prefixes: PrefixTable::new(config.max_prefixes),
             config,
             root_found: false,
             frames: Vec::new(),
-            prefixes: BTreeMap::new(),
             axiom_nodes: 0,
         }
     }
@@ -322,8 +326,7 @@ impl Machine {
                 Some(Kind::Root(phase)) => {
                     let (next, kind) = match local.as_ref() {
                         "Prefix" => {
-                            let name = attrs.required("name")?;
-                            prefix_name(&name)?;
+                            let name = PrefixTable::label(attrs.required("name")?)?;
                             let iri = resolve(&attrs.required("IRI")?, &base)?;
                             (Phase::Prefix, Kind::Prefix { name, iri })
                         }
@@ -777,15 +780,7 @@ impl Machine {
         let event = match frame.kind {
             Kind::Root(_) => return Ok(None),
             Kind::Prefix { name, iri } => {
-                if self.prefixes.contains_key(&name) {
-                    return Err(Error::Syntax("duplicate prefix declaration"));
-                }
-                if self.prefixes.len() == self.config.max_prefixes {
-                    return Err(Error::PrefixLimit {
-                        limit: self.config.max_prefixes,
-                    });
-                }
-                self.prefixes.insert(name.clone(), iri.clone());
+                self.prefixes.declare(name.clone(), iri.clone())?;
                 OntologyEvent::Prefix { name, iri }
             }
             Kind::Import(text) => {
@@ -1564,7 +1559,7 @@ fn class_expression(
     tag: &str,
     attrs: &mut Attributes,
     base: &Iri<String>,
-    prefixes: &BTreeMap<String, Iri<String>>,
+    prefixes: &PrefixTable,
 ) -> Result<Kind, Error> {
     match tag {
         "Class" => Ok(Kind::NamedClass(entity_iri(attrs, base, prefixes)?)),
@@ -1643,7 +1638,7 @@ fn data_range_frame(
     tag: &str,
     attrs: &mut Attributes,
     base: &Iri<String>,
-    prefixes: &BTreeMap<String, Iri<String>>,
+    prefixes: &PrefixTable,
 ) -> Result<Kind, Error> {
     match tag {
         "Datatype" => Ok(Kind::NamedRange(entity_iri(attrs, base, prefixes)?)),
@@ -1663,7 +1658,7 @@ fn individual_frame(
     tag: &str,
     attrs: &mut Attributes,
     base: &Iri<String>,
-    prefixes: &BTreeMap<String, Iri<String>>,
+    prefixes: &PrefixTable,
     scope: Option<&Iri<String>>,
 ) -> Result<Kind, Error> {
     let individual = match tag {
@@ -1679,7 +1674,7 @@ fn scoped_blank(attrs: &mut Attributes, scope: Option<&Iri<String>>) -> Result<B
         "anonymous individual requires caller scope",
     ))?;
     let label = attrs.required("nodeID")?;
-    if !nc_name(&label) {
+    if !NcName::is_valid(&label) {
         return Err(Error::Syntax("nodeID must be an XML NCName"));
     }
     BlankNodeId::try_new(scope.clone(), label)
@@ -1707,7 +1702,7 @@ fn property_expression(
     tag: &str,
     attrs: &mut Attributes,
     base: &Iri<String>,
-    prefixes: &BTreeMap<String, Iri<String>>,
+    prefixes: &PrefixTable,
 ) -> Result<Kind, Error> {
     match tag {
         "ObjectInverseOf" => Ok(Kind::InverseProperty(None)),
@@ -1750,7 +1745,7 @@ impl Attributes {
             check_text(&value)?;
             if let Some(prefix) = attr.key.as_namespace_binding() {
                 if let PrefixDeclaration::Named(name) = prefix
-                    && (!nc_name(name) || value.is_empty())
+                    && (!NcName::is_valid(name) || value.is_empty())
                 {
                     return Err(Error::Syntax("invalid prefixed namespace binding"));
                 }
@@ -1823,50 +1818,15 @@ fn literal_frame(attrs: &mut Attributes, base: &Iri<String>) -> Result<Kind, Err
 fn entity_iri(
     attrs: &mut Attributes,
     base: &Iri<String>,
-    prefixes: &BTreeMap<String, Iri<String>>,
+    prefixes: &PrefixTable,
 ) -> Result<Iri<String>, Error> {
     match (attrs.remove("IRI"), attrs.remove("abbreviatedIRI")) {
         (Some(reference), None) => resolve(&reference, base),
-        (None, Some(curie)) => {
-            let (prefix, suffix) = curie
-                .split_once(':')
-                .ok_or(Error::Syntax("expected prefix separator"))?;
-            let namespace = prefixes
-                .get(prefix)
-                .ok_or(Error::Syntax("undeclared prefix"))?;
-            abbreviated_local(suffix)?;
-            Iri::parse_owned(format!("{namespace}{suffix}"))
-                .map_err(|_| Error::Syntax("invalid expanded IRI"))
-        }
+        (None, Some(abbreviated)) => prefixes.expand(&abbreviated).map_err(Error::AbbreviatedIri),
         _ => Err(Error::Syntax(
             "exactly one of IRI or abbreviatedIRI is required",
         )),
     }
-}
-
-pub(super) fn prefix_name(name: &str) -> Result<(), Error> {
-    let mut chars = name.chars();
-    if let Some(first) = chars.next()
-        && (!nc_name_start(first)
-            || first == '_'
-            || !chars.all(nc_name_char)
-            || name.ends_with('.'))
-    {
-        return Err(Error::Syntax("invalid prefix name"));
-    }
-    Ok(())
-}
-
-fn abbreviated_local(name: &str) -> Result<(), Error> {
-    let mut chars = name.chars();
-    if let Some(first) = chars.next()
-        && (!(nc_name_start(first) || first.is_ascii_digit())
-            || !chars.all(nc_name_char)
-            || name.ends_with('.'))
-    {
-        return Err(Error::Syntax("invalid abbreviated IRI local part"));
-    }
-    Ok(())
 }
 
 fn resolve(value: &str, base: &Iri<String>) -> Result<Iri<String>, Error> {
@@ -1885,21 +1845,4 @@ pub(crate) fn check_text(text: &str) -> Result<(), Error> {
         return Err(Error::Syntax("invalid XML 1.0 character"));
     }
     Ok(())
-}
-
-// XML 1.0 Fifth Edition NameStartChar/NameChar, excluding the namespace colon.
-// The OWL/XML PN character productions use the same ranges but different
-// start and end constraints for prefix names and local parts.
-fn nc_name_start(c: char) -> bool {
-    matches!(c, 'A'..='Z' | '_' | 'a'..='z' | '\u{c0}'..='\u{d6}' | '\u{d8}'..='\u{f6}' | '\u{f8}'..='\u{2ff}' | '\u{370}'..='\u{37d}' | '\u{37f}'..='\u{1fff}' | '\u{200c}'..='\u{200d}' | '\u{2070}'..='\u{218f}' | '\u{2c00}'..='\u{2fef}' | '\u{3001}'..='\u{d7ff}' | '\u{f900}'..='\u{fdcf}' | '\u{fdf0}'..='\u{fffd}' | '\u{10000}'..='\u{effff}')
-}
-
-fn nc_name_char(c: char) -> bool {
-    nc_name_start(c)
-        || matches!(c, '-' | '.' | '0'..='9' | '\u{b7}' | '\u{300}'..='\u{36f}' | '\u{203f}'..='\u{2040}')
-}
-
-pub(super) fn nc_name(value: &str) -> bool {
-    let mut chars = value.chars();
-    chars.next().is_some_and(nc_name_start) && chars.all(nc_name_char)
 }
