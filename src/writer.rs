@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, convert::Infallible, io, num::NonZeroUsize};
 
 use iri_rfc3987::{Iri, IriRef};
 use owl_structural_model::{
-    Annotation, AnnotationValue, Axiom, ClassExpression, EntityKind, Individual,
+    Annotation, AnnotationValue, Axiom, ClassExpression, DataRange, EntityKind, Individual,
     ObjectPropertyExpression, SubObjectPropertyExpression,
 };
 use tokio::io::{AsyncWrite, AsyncWriteExt};
@@ -290,6 +290,24 @@ impl Encoder {
         Ok(())
     }
 
+    fn data_schema_axiom(
+        &mut self,
+        tag: &str,
+        property: &Iri<String>,
+        target: Option<(EntityKind, &Iri<String>)>,
+    ) -> Result<(), WriteError> {
+        self.append("<")?;
+        self.append(tag)?;
+        self.append(">")?;
+        self.entity(EntityKind::DataProperty, property)?;
+        if let Some((kind, iri)) = target {
+            self.entity(kind, iri)?;
+        }
+        self.append("</")?;
+        self.append(tag)?;
+        self.append(">\n")
+    }
+
     fn axiom_body(&mut self, axiom: &Axiom) -> Result<(), WriteError> {
         match axiom {
             Axiom::Declaration { entity, .. } => {
@@ -372,6 +390,27 @@ impl Encoder {
                 self.append("</")?;
                 self.append(keyword)?;
                 self.append(">\n")
+            }
+            Axiom::DataPropertyDomain {
+                property,
+                domain: ClassExpression::Named(class),
+                ..
+            } => self.data_schema_axiom(
+                "DataPropertyDomain",
+                property,
+                Some((EntityKind::Class, class)),
+            ),
+            Axiom::DataPropertyRange {
+                property,
+                range: DataRange::Datatype(datatype),
+                ..
+            } => self.data_schema_axiom(
+                "DataPropertyRange",
+                property,
+                Some((EntityKind::Datatype, datatype)),
+            ),
+            Axiom::FunctionalDataProperty { property, .. } => {
+                self.data_schema_axiom("FunctionalDataProperty", property, None)
             }
             Axiom::DataPropertyAssertion {
                 property,

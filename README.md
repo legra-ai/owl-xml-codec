@@ -70,3 +70,5 @@ named individuals, preserving source order and repeated occurrences.
 The reader accepts up to 1024 individuals per axiom.
 
 DataPropertyAssertion and NegativeDataPropertyAssertion support named properties and named individuals. Literals share the OWL/XML annotation literal codec.
+
+DataPropertyDomain, DataPropertyRange, and FunctionalDataProperty support axiom annotations. Domain operands are named classes, and range operands are named datatypes. Compound domain and range operands return an unsupported error.
