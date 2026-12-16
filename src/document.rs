@@ -343,7 +343,7 @@ impl<'a> Machine<'a> {
                 }
                 Some(
                     Kind::ClassAssertion(Some(_), None)
-                    | Kind::Properties(PropertyAxiom::Assertion(Some(_), [_, None])),
+                    | Kind::Properties(PropertyAxiom::Assertion(_, Some(_), [_, None])),
                 ) => {
                     if local.as_ref() != "NamedIndividual" {
                         return Err(Error::Unsupported("anonymous individual"));
@@ -550,6 +550,7 @@ impl<'a> Machine<'a> {
                     })
                     | Some(Kind::ClassAssertion(Some(_), slot @ None))
                     | Some(Kind::Properties(PropertyAxiom::Assertion(
+                        _,
                         Some(_),
                         [slot @ None, _] | [_, slot @ None],
                     ))) => {
@@ -829,7 +830,11 @@ impl<'a> Machine<'a> {
 type PropertyAxiomBuilder = fn(ObjectPropertyExpression) -> Axiom;
 
 enum PropertyAxiom {
-    Assertion(Option<ObjectPropertyExpression>, [Option<Iri<String>>; 2]),
+    Assertion(
+        bool,
+        Option<ObjectPropertyExpression>,
+        [Option<Iri<String>>; 2],
+    ),
     ClassRelation {
         is_domain: bool,
         property: Option<ObjectPropertyExpression>,
@@ -863,8 +868,12 @@ impl PropertyAxiom {
                     class: None,
                 }));
             }
-            "ObjectPropertyAssertion" => {
-                return Some(Kind::Properties(Self::Assertion(None, [None, None])));
+            "ObjectPropertyAssertion" | "NegativeObjectPropertyAssertion" => {
+                return Some(Kind::Properties(Self::Assertion(
+                    tag == "NegativeObjectPropertyAssertion",
+                    None,
+                    [None, None],
+                )));
             }
             "InverseObjectProperties" => {
                 return Some(Kind::Properties(Self::InversePair([None, None])));
@@ -876,7 +885,7 @@ impl PropertyAxiom {
 
     fn accepts_operand(&self) -> bool {
         match self {
-            Self::Assertion(property, _) => property.is_none(),
+            Self::Assertion(_, property, _) => property.is_none(),
             Self::Characteristic(_, slot) => slot.is_none(),
             Self::ClassRelation { property, .. } => property.is_none(),
             Self::InversePair([_, last]) | Self::Subproperty(_, last) => last.is_none(),
@@ -889,7 +898,7 @@ impl PropertyAxiom {
                 property: slot @ None,
                 ..
             }
-            | Self::Assertion(slot @ None, [None, None])
+            | Self::Assertion(_, slot @ None, [None, None])
             | Self::Characteristic(_, slot @ None)
             | Self::InversePair([slot @ None, _] | [_, slot @ None])
             | Self::Subproperty(Some(_), slot @ None) => {
@@ -926,8 +935,13 @@ impl PropertyAxiom {
                 }
             }
             Self::ClassRelation { .. } => Err(Error::Syntax("expected a property and a class")),
-            Self::Assertion(Some(property), [Some(source), Some(target)]) => {
-                Ok(Axiom::object_property_assertion(
+            Self::Assertion(negative, Some(property), [Some(source), Some(target)]) => {
+                let build = if negative {
+                    Axiom::negative_object_property_assertion
+                } else {
+                    Axiom::object_property_assertion
+                };
+                Ok(build(
                     property,
                     Individual::Named(source),
                     Individual::Named(target),
