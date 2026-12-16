@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, convert::Infallible, io, num::NonZeroUsize};
+use std::{collections::BTreeSet, io, num::NonZeroUsize};
 
 use iri_rfc3987::{Iri, IriRef};
 use owl_structural_model::{
@@ -56,6 +56,7 @@ pub struct OwlXmlWriter<W> {
     sink: W,
     limits: WriteLimits,
     stage: Stage,
+    // bounded: capped by `WriteLimits::prefixes`.
     prefixes: BTreeSet<String>,
     stopped: bool,
     blank_scope: Option<Iri<String>>,
@@ -97,7 +98,7 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
             }
             (Stage::Members(Phase::Prefix), OntologyEvent::Prefix { name, iri }) => {
                 output.check_size(name.len())?;
-                prefix_name::<Infallible>(name).map_err(|_| WriteError::PrefixDeclaration)?;
+                prefix_name(name).map_err(|_| WriteError::PrefixDeclaration)?;
                 if self.prefixes.contains(name) {
                     return Err(WriteError::PrefixDeclaration);
                 }
@@ -190,6 +191,7 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
 }
 
 struct Encoder {
+    // bounded: one encoded event, capped by `WriteLimits::event_bytes`.
     bytes: Vec<u8>,
     limit: usize,
     reserved: usize,
@@ -247,7 +249,7 @@ impl Encoder {
     fn iri(&mut self, iri: &Iri<String>) -> Result<(), WriteError> {
         let value = iri.as_str();
         self.check_size(value.len())?;
-        check_text::<Infallible>(value).map_err(|_| WriteError::Unsupported("XML character"))?;
+        check_text(value).map_err(|_| WriteError::Unsupported("XML character"))?;
         // Relative resolution cannot use the caller's document base here.
         // An absolute reference may still have dot segments removed by the
         // resolver. Refuse that transformation instead of changing identity.
@@ -834,8 +836,7 @@ impl Encoder {
     }
 
     fn literal(&mut self, v: &owl_structural_model::OwlLiteral) -> Result<(), WriteError> {
-        check_text::<Infallible>(v.lexical())
-            .map_err(|_| WriteError::Unsupported("XML character"))?;
+        check_text(v.lexical()).map_err(|_| WriteError::Unsupported("XML character"))?;
         self.append("<Literal")?;
         match v.metadata().facets() {
             rdf_structural_model::LiteralFacets::None => {

@@ -1,8 +1,11 @@
-use std::{convert::Infallible, num::NonZeroUsize};
+mod common;
+
+use common::read_all;
+use std::num::NonZeroUsize;
 
 use iri_rfc3987::Iri;
 use owl_structural_model::{Axiom, Entity, OntologyId};
-use owl_xml_codec::{Config, Error, OntologyEvent, read};
+use owl_xml_codec::{Config, Error, OntologyEvent};
 
 fn iri(raw: &str) -> Iri<String> {
     Iri::parse_owned(raw.to_owned()).unwrap()
@@ -22,13 +25,7 @@ async fn normalized_namespace_declarations_drive_element_and_attribute_resolutio
     <Declaration xmlns="http://www.w3.org/2002/07/ow&#x6c;#"><Class IRI="urn:entity"/></Declaration>
     <ow:Declaration><ow:Class IRI="urn:next"/></ow:Declaration>
 </ow:Ontology>"#;
-    let mut events = Vec::new();
-    read(source.as_slice(), &config(), async |event| {
-        events.push(event);
-        Ok::<_, Infallible>(())
-    })
-    .await
-    .unwrap();
+    let events = read_all(source.as_slice(), &config()).await.unwrap();
     assert_eq!(
         events,
         [
@@ -50,10 +47,7 @@ async fn effective_namespaces_keep_ordered_scope_and_reserved_bindings() {
         r#"<Ontology xmlns="http://www.w3.org/2002/07/owl#" xmlns:a="http://www.w3.org/2001/XMLSchema-instance" xmlns:b="http://www.w3.org/2001/XMLSchema&#45;instance" a:schemaLocation="urn:a" b:schemaLocation="urn:b"/>"#,
         r#"<Ontology xmlns="http://www.w3.org/2002/07/owl#" xmlns:p=""/>"#,
     ] {
-        let result = read(source.as_bytes(), &config(), async |_| {
-            Ok::<_, Infallible>(())
-        })
-        .await;
+        let result = read_all(source.as_bytes(), &config()).await;
         assert!(
             matches!(result, Err(Error::Xml(_) | Error::Syntax(_))),
             "{source}: {result:?}"

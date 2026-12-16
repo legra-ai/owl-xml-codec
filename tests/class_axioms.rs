@@ -1,8 +1,11 @@
-use std::{convert::Infallible, num::NonZeroUsize};
+mod common;
+
+use common::{read_all, read_available};
+use std::num::NonZeroUsize;
 
 use iri_rfc3987::Iri;
 use owl_structural_model::{Axiom, ClassExpression, OntologyId};
-use owl_xml_codec::{Config, Error, OntologyEvent, OwlXmlWriter, WriteLimits, read};
+use owl_xml_codec::{Config, Error, OntologyEvent, OwlXmlWriter, WriteLimits};
 
 fn size(n: usize) -> NonZeroUsize {
     NonZeroUsize::new(n).unwrap()
@@ -28,13 +31,7 @@ async fn reads_class_lists_in_source_order_with_expanded_iris() {
       <DisjointClasses><Class IRI="urn:A"/><Class IRI="urn:B"/><Class IRI="urn:C"/></DisjointClasses>
       <DisjointUnion><Class IRI="urn:Head"/><Class IRI="urn:B"/><Class IRI="urn:A"/></DisjointUnion>
     </Ontology>"#;
-    let mut events = Vec::new();
-    read(source.as_slice(), &config(), async |event| {
-        events.push(event);
-        Ok::<_, Infallible>(())
-    })
-    .await
-    .unwrap();
+    let events = read_all(source.as_slice(), &config()).await.unwrap();
     let OntologyEvent::Axiom(equivalent) = &events[2] else {
         panic!("expected axiom");
     };
@@ -83,10 +80,7 @@ async fn rejects_under_arity_and_wrong_operand_elements() {
     ] {
         let source =
             format!("<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\">{axiom}</Ontology>");
-        let result = read(source.as_bytes(), &config(), async |_| {
-            Ok::<_, Infallible>(())
-        })
-        .await;
+        let result = read_all(source.as_bytes(), &config()).await;
         assert!(
             if wrong_element {
                 matches!(result, Err(Error::Unsupported(_)))
@@ -128,43 +122,21 @@ async fn writes_named_class_lists_without_deduplicating_occurrences() {
     let xml = std::str::from_utf8(&output).unwrap();
     assert!(xml.contains(r#"<EquivalentClasses><Class IRI="urn:b"/><Class IRI="urn:a"/><Class IRI="urn:b"/></EquivalentClasses>"#));
     assert!(xml.contains(r#"<DisjointUnion><Class IRI="urn:head"/><Class IRI="urn:y"/><Class IRI="urn:x"/></DisjointUnion>"#));
-    let mut decoded = Vec::new();
-    read(output.as_slice(), &config(), async |event| {
-        decoded.push(event);
-        Ok::<_, Infallible>(())
-    })
-    .await
-    .unwrap();
+    let decoded = read_all(output.as_slice(), &config()).await.unwrap();
     assert_eq!(decoded, events);
 }
 
 #[tokio::test]
 async fn operand_budget_works_before_xml_closes_and_excludes_union_head() {
-    use std::task::Poll;
     use tokio::io::{AsyncWriteExt, duplex};
 
     let (mut input, source) = duplex(256);
     input.write_all(br#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><DisjointUnion><Class IRI="urn:head"/><Class IRI="urn:a"/><Class IRI="urn:b"/><Class IRI="urn:c"/>"#).await.unwrap();
     let config = config().with_class_operand_limit(size(2));
-    let mut seen = 0;
-    {
-        let mut reader = std::pin::pin!(read(source, &config, async |_| {
-            seen += 1;
-            Ok::<_, Infallible>(())
-        }));
-        std::future::poll_fn(|cx| {
-            assert!(matches!(
-                reader.as_mut().poll(cx),
-                Poll::Ready(Err(Error::ClassOperandLimit { limit: 2 }))
-            ));
-            Poll::Ready(())
-        })
-        .await;
-    }
-    assert_eq!(seen, 1);
+    let (seen, result) = read_available(source, &config).await;
+    assert!(matches!(result, Err(Error::ClassOperandLimit { limit: 2 })));
+    assert_eq!(seen.len(), 1);
 
     let exact = br#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><DisjointUnion><Class IRI="urn:head"/><Class IRI="urn:a"/><Class IRI="urn:b"/></DisjointUnion></Ontology>"#;
-    read(exact.as_slice(), &config, async |_| Ok::<_, Infallible>(()))
-        .await
-        .unwrap();
+    read_all(exact.as_slice(), &config).await.unwrap();
 }

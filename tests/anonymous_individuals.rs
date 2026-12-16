@@ -1,10 +1,13 @@
-use std::{convert::Infallible, num::NonZeroUsize};
+mod common;
+
+use common::read_all;
+use std::num::NonZeroUsize;
 
 use iri_rfc3987::Iri;
 use owl_structural_model::{
     Axiom, BlankNodeId, ClassExpression, Individual, ObjectPropertyExpression, OwlLiteral,
 };
-use owl_xml_codec::{Config, OntologyEvent, OwlXmlWriter, WriteLimits, read};
+use owl_xml_codec::{Config, OntologyEvent, OwlXmlWriter, WriteLimits};
 
 fn iri(raw: &str) -> Iri<String> {
     Iri::parse_owned(raw.to_owned()).unwrap()
@@ -17,14 +20,7 @@ fn size(value: usize) -> NonZeroUsize {
 async fn decode(source: &[u8]) -> Vec<OntologyEvent> {
     let config = Config::new(iri("https://example.org/"), size(4096))
         .with_blank_node_scope(iri("urn:document"));
-    let mut events = Vec::new();
-    read(source, &config, async |event| {
-        events.push(event);
-        Ok::<_, Infallible>(())
-    })
-    .await
-    .unwrap();
-    events
+    read_all(source, &config).await.unwrap()
 }
 
 #[tokio::test]

@@ -166,7 +166,7 @@ impl ClassAxiom {
         Some(Kind::Classes(form, Vec::new()))
     }
 
-    fn finish<E>(self, operands: Vec<ClassExpression>) -> Result<Axiom, Error<E>> {
+    fn finish(self, operands: Vec<ClassExpression>) -> Result<Axiom, Error> {
         if self == Self::SubClassOf {
             let [sub, sup]: [ClassExpression; 2] = operands
                 .try_into()
@@ -196,7 +196,7 @@ impl ClassAxiom {
         .map_err(|_| Error::Syntax("at least two class list operands"))
     }
 
-    fn check_operand_limit<E>(self, count: usize, limit: usize) -> Result<(), Error<E>> {
+    fn check_operand_limit(self, count: usize, limit: usize) -> Result<(), Error> {
         if self == Self::SubClassOf {
             if count == 2 {
                 return Err(Error::Syntax("too many axiom operands"));
@@ -216,16 +216,19 @@ pub(super) enum Phase {
     Axiom,
 }
 
-pub(crate) struct Machine<'a> {
-    config: &'a Config,
+pub(crate) struct Machine {
+    pub(crate) config: Config,
     pub(crate) root_found: bool,
+    // bounded: one frame per open element, capped by the nesting depth limit;
+    // frames hold the one axiom under construction, capped by the axiom node limit.
     frames: Vec<Frame>,
+    // bounded: capped by the configured prefix declaration limit.
     prefixes: BTreeMap<String, Iri<String>>,
     axiom_nodes: usize,
 }
 
-impl<'a> Machine<'a> {
-    pub(crate) fn new(config: &'a Config) -> Self {
+impl Machine {
+    pub(crate) fn new(config: Config) -> Self {
         Self {
             config,
             root_found: false,
@@ -235,12 +238,12 @@ impl<'a> Machine<'a> {
         }
     }
 
-    pub(crate) fn start<E>(
+    pub(crate) fn start(
         &mut self,
         resolver: &mut NamespaceResolver,
         element: &BytesStart<'_>,
         entities: Option<&LocalEntities>,
-    ) -> Result<Option<OntologyEvent>, Error<E>> {
+    ) -> Result<Option<OntologyEvent>, Error> {
         if self.frames.len() >= self.config.max_depth {
             return Err(Error::StructureLimit("nesting depth"));
         }
@@ -765,7 +768,7 @@ impl<'a> Machine<'a> {
         Ok(output)
     }
 
-    pub(crate) fn end<E>(&mut self) -> Result<Option<OntologyEvent>, Error<E>> {
+    pub(crate) fn end(&mut self) -> Result<Option<OntologyEvent>, Error> {
         let frame = self
             .frames
             .pop()
@@ -1249,7 +1252,7 @@ impl<'a> Machine<'a> {
         }))
     }
 
-    fn push_range<E>(&mut self, range: DataRange) -> Result<(), Error<E>> {
+    fn push_range(&mut self, range: DataRange) -> Result<(), Error> {
         match self.frames.last_mut().map(|frame| &mut frame.kind) {
             Some(Kind::RangeAxiom {
                 range: slot @ None, ..
@@ -1266,7 +1269,7 @@ impl<'a> Machine<'a> {
         Ok(())
     }
 
-    fn push_property<E>(&mut self, property: ObjectPropertyExpression) -> Result<(), Error<E>> {
+    fn push_property(&mut self, property: ObjectPropertyExpression) -> Result<(), Error> {
         match self.frames.last_mut().map(|frame| &mut frame.kind) {
             Some(Kind::Properties(axiom)) => axiom.push(property),
             Some(Kind::Key { objects, .. }) => {
@@ -1298,7 +1301,7 @@ impl<'a> Machine<'a> {
         }
     }
 
-    fn push_class<E>(&mut self, value: ClassExpression) -> Result<(), Error<E>> {
+    fn push_class(&mut self, value: ClassExpression) -> Result<(), Error> {
         match self.frames.last_mut().map(|f| &mut f.kind) {
             Some(Kind::Classes(_, members) | Kind::BooleanClass(_, members)) => members.push(value),
             Some(Kind::Restriction {
@@ -1320,7 +1323,7 @@ impl<'a> Machine<'a> {
         }
         Ok(())
     }
-    fn push_annotation_value<E>(&mut self, value: AnnotationValue) -> Result<(), Error<E>> {
+    fn push_annotation_value(&mut self, value: AnnotationValue) -> Result<(), Error> {
         match self.frames.last_mut().map(|f| &mut f.kind) {
             Some(
                 Kind::Annotation {
@@ -1382,7 +1385,7 @@ impl<'a> Machine<'a> {
         self.root_found && self.frames.is_empty()
     }
 
-    pub(crate) fn append<E>(&mut self, text: &str) -> Result<(), Error<E>> {
+    pub(crate) fn append(&mut self, text: &str) -> Result<(), Error> {
         check_text(text)?;
         if let Some(Frame {
             kind: Kind::Import(content) | Kind::TextValue(_, content),
@@ -1478,7 +1481,7 @@ impl PropertyAxiom {
         }
     }
 
-    fn push<E>(&mut self, property: ObjectPropertyExpression) -> Result<(), Error<E>> {
+    fn push(&mut self, property: ObjectPropertyExpression) -> Result<(), Error> {
         match self {
             Self::ClassRelation {
                 property: slot @ None,
@@ -1499,7 +1502,7 @@ impl PropertyAxiom {
         Ok(())
     }
 
-    fn finish<E>(self) -> Result<Axiom, Error<E>> {
+    fn finish(self) -> Result<Axiom, Error> {
         match self {
             Self::ClassRelation {
                 is_domain,
@@ -1557,12 +1560,12 @@ impl PropertyAxiom {
     }
 }
 
-fn class_expression<E>(
+fn class_expression(
     tag: &str,
     attrs: &mut Attributes,
     base: &Iri<String>,
     prefixes: &BTreeMap<String, Iri<String>>,
-) -> Result<Kind, Error<E>> {
+) -> Result<Kind, Error> {
     match tag {
         "Class" => Ok(Kind::NamedClass(entity_iri(attrs, base, prefixes)?)),
         "ObjectIntersectionOf" => Ok(Kind::BooleanClass(
@@ -1623,7 +1626,7 @@ fn class_expression<E>(
     }
 }
 
-fn cardinality_attribute<E>(raw: &str) -> Result<Cardinality, Error<E>> {
+fn cardinality_attribute(raw: &str) -> Result<Cardinality, Error> {
     // XML Schema whitespace collapse permits surrounding XML whitespace.
     // Internal whitespace is still outside the integer lexical grammar.
     let value = raw.trim_matches(xml_space);
@@ -1636,12 +1639,12 @@ fn cardinality_attribute<E>(raw: &str) -> Result<Cardinality, Error<E>> {
     Ok(cardinality)
 }
 
-fn data_range_frame<E>(
+fn data_range_frame(
     tag: &str,
     attrs: &mut Attributes,
     base: &Iri<String>,
     prefixes: &BTreeMap<String, Iri<String>>,
-) -> Result<Kind, Error<E>> {
+) -> Result<Kind, Error> {
     match tag {
         "Datatype" => Ok(Kind::NamedRange(entity_iri(attrs, base, prefixes)?)),
         "DataIntersectionOf" => Ok(Kind::CompoundRange(
@@ -1656,13 +1659,13 @@ fn data_range_frame<E>(
     }
 }
 
-fn individual_frame<E>(
+fn individual_frame(
     tag: &str,
     attrs: &mut Attributes,
     base: &Iri<String>,
     prefixes: &BTreeMap<String, Iri<String>>,
     scope: Option<&Iri<String>>,
-) -> Result<Kind, Error<E>> {
+) -> Result<Kind, Error> {
     let individual = match tag {
         "NamedIndividual" => Individual::Named(entity_iri(attrs, base, prefixes)?),
         "AnonymousIndividual" => Individual::Anonymous(scoped_blank(attrs, scope)?),
@@ -1671,10 +1674,7 @@ fn individual_frame<E>(
     Ok(Kind::Individual(individual))
 }
 
-fn scoped_blank<E>(
-    attrs: &mut Attributes,
-    scope: Option<&Iri<String>>,
-) -> Result<BlankNodeId, Error<E>> {
+fn scoped_blank(attrs: &mut Attributes, scope: Option<&Iri<String>>) -> Result<BlankNodeId, Error> {
     let scope = scope.ok_or(Error::Unsupported(
         "anonymous individual requires caller scope",
     ))?;
@@ -1686,12 +1686,12 @@ fn scoped_blank<E>(
         .map_err(|_| Error::Syntax("invalid anonymous nodeID"))
 }
 
-fn annotation_value_frame<E>(
+fn annotation_value_frame(
     tag: &str,
     attrs: &mut Attributes,
     base: &Iri<String>,
     blank_node_scope: Option<&Iri<String>>,
-) -> Result<Kind, Error<E>> {
+) -> Result<Kind, Error> {
     match tag {
         "IRI" => Ok(Kind::TextValue(TextKind::Iri, String::new())),
         "AbbreviatedIRI" => Ok(Kind::TextValue(TextKind::AbbreviatedIri, String::new())),
@@ -1703,12 +1703,12 @@ fn annotation_value_frame<E>(
     }
 }
 
-fn property_expression<E>(
+fn property_expression(
     tag: &str,
     attrs: &mut Attributes,
     base: &Iri<String>,
     prefixes: &BTreeMap<String, Iri<String>>,
-) -> Result<Kind, Error<E>> {
+) -> Result<Kind, Error> {
     match tag {
         "ObjectInverseOf" => Ok(Kind::InverseProperty(None)),
         "ObjectProperty" => entity_iri(attrs, base, prefixes).map(Kind::NamedProperty),
@@ -1720,12 +1720,12 @@ fn property_expression<E>(
 struct Attributes(BTreeMap<String, String>);
 
 impl Attributes {
-    fn parse<E>(
+    fn parse(
         resolver: &mut NamespaceResolver,
         element: &BytesStart<'_>,
         entities: Option<&LocalEntities>,
         limit: usize,
-    ) -> Result<Self, Error<E>> {
+    ) -> Result<Self, Error> {
         // The tokenizer's namespace reader installs raw values. Start an empty
         // scope and install normalized declarations before resolving any names.
         resolver
@@ -1791,12 +1791,12 @@ impl Attributes {
         self.0.remove(key)
     }
 
-    fn required<E>(&mut self, key: &str) -> Result<String, Error<E>> {
+    fn required(&mut self, key: &str) -> Result<String, Error> {
         self.remove(key)
             .ok_or(Error::Syntax("missing required attribute"))
     }
 
-    fn exhausted<E>(self) -> Result<(), Error<E>> {
+    fn exhausted(self) -> Result<(), Error> {
         if self.0.is_empty() {
             Ok(())
         } else {
@@ -1805,7 +1805,7 @@ impl Attributes {
     }
 }
 
-fn literal_frame<E>(attrs: &mut Attributes, base: &Iri<String>) -> Result<Kind, Error<E>> {
+fn literal_frame(attrs: &mut Attributes, base: &Iri<String>) -> Result<Kind, Error> {
     let datatype = attrs
         .remove("datatypeIRI")
         .map(|value| resolve(&value, base))
@@ -1820,11 +1820,11 @@ fn literal_frame<E>(attrs: &mut Attributes, base: &Iri<String>) -> Result<Kind, 
     ))
 }
 
-fn entity_iri<E>(
+fn entity_iri(
     attrs: &mut Attributes,
     base: &Iri<String>,
     prefixes: &BTreeMap<String, Iri<String>>,
-) -> Result<Iri<String>, Error<E>> {
+) -> Result<Iri<String>, Error> {
     match (attrs.remove("IRI"), attrs.remove("abbreviatedIRI")) {
         (Some(reference), None) => resolve(&reference, base),
         (None, Some(curie)) => {
@@ -1844,7 +1844,7 @@ fn entity_iri<E>(
     }
 }
 
-pub(super) fn prefix_name<E>(name: &str) -> Result<(), Error<E>> {
+pub(super) fn prefix_name(name: &str) -> Result<(), Error> {
     let mut chars = name.chars();
     if let Some(first) = chars.next()
         && (!nc_name_start(first)
@@ -1857,7 +1857,7 @@ pub(super) fn prefix_name<E>(name: &str) -> Result<(), Error<E>> {
     Ok(())
 }
 
-fn abbreviated_local<E>(name: &str) -> Result<(), Error<E>> {
+fn abbreviated_local(name: &str) -> Result<(), Error> {
     let mut chars = name.chars();
     if let Some(first) = chars.next()
         && (!(nc_name_start(first) || first.is_ascii_digit())
@@ -1869,7 +1869,7 @@ fn abbreviated_local<E>(name: &str) -> Result<(), Error<E>> {
     Ok(())
 }
 
-fn resolve<E>(value: &str, base: &Iri<String>) -> Result<Iri<String>, Error<E>> {
+fn resolve(value: &str, base: &Iri<String>) -> Result<Iri<String>, Error> {
     IriRef::parse(value.trim_matches(xml_space))
         .map_err(|_| Error::Syntax("invalid IRI reference"))?
         .resolve_against(base)
@@ -1880,7 +1880,7 @@ pub(crate) fn xml_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\r' | '\n')
 }
 
-pub(crate) fn check_text<E>(text: &str) -> Result<(), Error<E>> {
+pub(crate) fn check_text(text: &str) -> Result<(), Error> {
     if text.chars().any(|c| !matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..='\u{10ffff}')) {
         return Err(Error::Syntax("invalid XML 1.0 character"));
     }

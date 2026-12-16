@@ -1,11 +1,14 @@
-use std::{convert::Infallible, num::NonZeroUsize};
+mod common;
+
+use common::{read_all, read_available, read_until_error};
+use std::num::NonZeroUsize;
 
 use iri_rfc3987::Iri;
 use owl_structural_model::{
     Axiom, AxiomAnnotations, ObjectPropertyChain, ObjectPropertyExpression, OntologyId,
     SubObjectPropertyExpression, UnorderedPair,
 };
-use owl_xml_codec::{Config, Error, OntologyEvent, OwlXmlWriter, WriteLimits, read};
+use owl_xml_codec::{Config, Error, OntologyEvent, OwlXmlWriter, WriteLimits};
 
 fn size(n: usize) -> NonZeroUsize {
     NonZeroUsize::new(n).unwrap()
@@ -68,14 +71,9 @@ async fn reads_subproperty_and_inverse_axioms_with_scoped_operands() {
           <ObjectProperty abbreviatedIRI="p:end"/>
         </SubObjectPropertyOf>
     </Ontology>"#;
-    let mut events = Vec::new();
-    read(
+    let events = read_all(
         source.as_slice(),
         &config().with_property_chain_limit(size(3)),
-        async |event| {
-            events.push(event);
-            Ok::<_, Infallible>(())
-        },
     )
     .await
     .unwrap();
@@ -109,13 +107,7 @@ async fn writes_binary_axioms_and_ordered_chains() {
     assert!(text.contains(r#"<SubObjectPropertyOf><ObjectPropertyChain><ObjectProperty IRI="urn:prop:z"/><ObjectInverseOf><ObjectProperty IRI="urn:prop:a"/></ObjectInverseOf><ObjectProperty IRI="urn:prop:z"/></ObjectPropertyChain><ObjectProperty IRI="urn:prop:end"/></SubObjectPropertyOf>"#));
     assert!(text.contains(r#"<SubObjectPropertyOf><ObjectInverseOf><ObjectProperty IRI="urn:prop:sub"/></ObjectInverseOf><ObjectProperty IRI="https://example.org/properties/super"/></SubObjectPropertyOf>"#));
     assert!(text.contains(r#"<InverseObjectProperties><ObjectProperty IRI="urn:prop:forward"/><ObjectInverseOf><ObjectProperty IRI="urn:prop:backward"/></ObjectInverseOf></InverseObjectProperties>"#));
-    let mut decoded = Vec::new();
-    read(output.as_slice(), &config(), async |event| {
-        decoded.push(event);
-        Ok::<_, Infallible>(())
-    })
-    .await
-    .unwrap();
+    let decoded = read_all(output.as_slice(), &config()).await.unwrap();
     assert_eq!(decoded, events);
 }
 
@@ -132,12 +124,7 @@ async fn rejects_wrong_arity_and_wrong_element_before_emission() {
     ] {
         let input =
             format!(r#"<Ontology xmlns="http://www.w3.org/2002/07/owl#">{axiom}</Ontology>"#);
-        let mut events = Vec::new();
-        let result = read(input.as_bytes(), &config(), async |event| {
-            events.push(event);
-            Ok::<_, Infallible>(())
-        })
-        .await;
+        let (events, result) = read_until_error(input.as_bytes(), &config()).await;
         assert!(
             matches!(result, Err(Error::Syntax(_))),
             "{axiom}: {result:?}"
@@ -148,27 +135,16 @@ async fn rejects_wrong_arity_and_wrong_element_before_emission() {
 
 #[tokio::test]
 async fn chain_limit_refuses_excess_while_source_stays_open() {
-    use std::task::Poll;
     use tokio::io::{AsyncWriteExt, duplex};
 
     let (mut input, source) = duplex(256);
     input.write_all(br#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><SubObjectPropertyOf><ObjectPropertyChain><ObjectProperty IRI="urn:a"/><ObjectProperty IRI="urn:b"/><ObjectInverseOf>"#).await.unwrap();
     let config = config().with_property_chain_limit(size(2));
-    let mut events = Vec::new();
-    {
-        let mut reading = std::pin::pin!(read(source, &config, async |event| {
-            events.push(event);
-            Ok::<_, Infallible>(())
-        }));
-        std::future::poll_fn(|cx| {
-            assert!(matches!(
-                reading.as_mut().poll(cx),
-                Poll::Ready(Err(Error::PropertyChainLimit { limit: 2 }))
-            ));
-            Poll::Ready(())
-        })
-        .await;
-    }
+    let (events, result) = read_available(source, &config).await;
+    assert!(matches!(
+        result,
+        Err(Error::PropertyChainLimit { limit: 2 })
+    ));
     assert!(matches!(events.as_slice(), [OntologyEvent::Ontology(_)]));
 }
 
@@ -186,13 +162,7 @@ async fn object_property_lists_preserve_annotations_and_repeated_operands() {
           <ObjectProperty IRI="urn:p"/>
         </DisjointObjectProperties>
     </Ontology>"#;
-    let mut events = Vec::new();
-    read(source.as_slice(), &config(), async |event| {
-        events.push(event);
-        Ok::<_, Infallible>(())
-    })
-    .await
-    .unwrap();
+    let events = read_all(source.as_slice(), &config()).await.unwrap();
     let annotations = AxiomAnnotations::new(vec![owl_structural_model::Annotation::new(
         iri("urn:note"),
         owl_structural_model::AnnotationValue::Literal(owl_structural_model::OwlLiteral::string(
@@ -221,38 +191,18 @@ async fn object_property_lists_preserve_annotations_and_repeated_operands() {
     }
     writer.finish().await.unwrap();
     let bytes = writer.into_inner();
-    let mut decoded = Vec::new();
-    read(bytes.as_slice(), &config(), async |event| {
-        decoded.push(event);
-        Ok::<_, Infallible>(())
-    })
-    .await
-    .unwrap();
+    let decoded = read_all(bytes.as_slice(), &config()).await.unwrap();
     assert_eq!(decoded, events);
 }
 
 #[tokio::test]
 async fn object_property_list_limit_fails_before_waiting_for_the_next_operand() {
-    use std::task::Poll;
     use tokio::io::{AsyncWriteExt, duplex};
 
     let (mut input, source) = duplex(256);
     input.write_all(br#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><DisjointObjectProperties><ObjectProperty IRI="urn:a"/><ObjectProperty IRI="urn:b"/><ObjectInverseOf>"#).await.unwrap();
     let config = config().with_structure_limits(size(8), size(3));
-    let mut events = Vec::new();
-    {
-        let mut reading = std::pin::pin!(read(source, &config, async |event| {
-            events.push(event);
-            Ok::<_, Infallible>(())
-        }));
-        std::future::poll_fn(|cx| {
-            assert!(matches!(
-                reading.as_mut().poll(cx),
-                Poll::Ready(Err(Error::StructureLimit("axiom nodes")))
-            ));
-            Poll::Ready(())
-        })
-        .await;
-    }
+    let (events, result) = read_available(source, &config).await;
+    assert!(matches!(result, Err(Error::StructureLimit("axiom nodes"))));
     assert!(matches!(events.as_slice(), [OntologyEvent::Ontology(_)]));
 }

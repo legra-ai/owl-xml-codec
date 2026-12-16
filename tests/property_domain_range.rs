@@ -1,3 +1,6 @@
+mod common;
+
+use common::{read_all, read_until_error};
 use iri_rfc3987::Iri;
 use owl_structural_model::{
     Axiom, AxiomAnnotations, ClassExpression, ObjectPropertyExpression, OntologyId,
@@ -24,8 +27,7 @@ fn axioms() -> [Axiom; 2] {
     ]
 }
 
-use owl_xml_codec::{Config, Error, OntologyEvent, OwlXmlWriter, WriteLimits, read};
-use std::convert::Infallible;
+use owl_xml_codec::{Config, Error, OntologyEvent, OwlXmlWriter, WriteLimits};
 #[tokio::test]
 async fn domain_and_range_round_trip() {
     let events = axioms().map(|axiom| OntologyEvent::Axiom(Box::new(axiom)));
@@ -48,17 +50,9 @@ async fn domain_and_range_round_trip() {
     let text = str::from_utf8(&output).unwrap();
     assert!(text.contains(r#"<ObjectPropertyDomain><ObjectInverseOf><ObjectProperty IRI="urn:p"/></ObjectInverseOf><Class IRI="urn:d"/></ObjectPropertyDomain>"#));
     assert!(text.contains(r#"<ObjectPropertyRange><ObjectProperty IRI="urn:q"/><Class IRI="urn:r"/></ObjectPropertyRange>"#));
-    let mut decoded = Vec::new();
-    read(
-        output.as_slice(),
-        &Config::new(iri("urn:base"), n(4096)),
-        async |event| {
-            decoded.push(event);
-            Ok::<_, Infallible>(())
-        },
-    )
-    .await
-    .unwrap();
+    let decoded = read_all(output.as_slice(), &Config::new(iri("urn:base"), n(4096)))
+        .await
+        .unwrap();
     assert!(matches!(decoded.first(), Some(OntologyEvent::Ontology(_))));
     assert_eq!(decoded[1..], events);
 }
@@ -71,16 +65,8 @@ async fn domain_and_range_require_one_property_followed_by_one_class() {
     ] {
         let input =
             format!(r#"<Ontology xmlns="http://www.w3.org/2002/07/owl#">{text}</Ontology>"#);
-        let mut events = Vec::new();
-        let result = read(
-            input.as_bytes(),
-            &Config::new(iri("urn:base"), n(4096)),
-            async |event| {
-                events.push(event);
-                Ok::<_, Infallible>(())
-            },
-        )
-        .await;
+        let (events, result) =
+            read_until_error(input.as_bytes(), &Config::new(iri("urn:base"), n(4096))).await;
         assert!(matches!(result, Err(Error::Syntax(_))), "{result:?}");
         assert!(matches!(events.as_slice(), [OntologyEvent::Ontology(_)]));
     }

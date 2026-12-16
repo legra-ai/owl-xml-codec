@@ -1,3 +1,6 @@
+mod common;
+
+use common::read_all;
 use iri_rfc3987::Iri;
 use owl_structural_model::{
     Axiom, ClassExpression, Individual, ObjectPropertyExpression, OntologyId,
@@ -28,8 +31,7 @@ fn axioms() -> [Axiom; 3] {
     ]
 }
 
-use owl_xml_codec::{Config, OntologyEvent, OwlXmlWriter, WriteLimits, read};
-use std::convert::Infallible;
+use owl_xml_codec::{Config, OntologyEvent, OwlXmlWriter, WriteLimits};
 fn config() -> Config {
     Config::new(iri("urn:base"), n(4096))
 }
@@ -55,13 +57,7 @@ async fn negative_object_assertions_round_trip_with_ordered_individuals() {
     let text = str::from_utf8(&output).unwrap();
     assert!(text.contains(r#"<ClassAssertion><Class IRI="urn:class"/><NamedIndividual IRI="urn:source"/></ClassAssertion>"#));
     assert!(text.contains(r#"<NegativeObjectPropertyAssertion><ObjectInverseOf><ObjectProperty IRI="urn:p"/></ObjectInverseOf><NamedIndividual IRI="urn:source"/><NamedIndividual IRI="urn:target"/></NegativeObjectPropertyAssertion>"#));
-    let mut decoded = Vec::new();
-    read(output.as_slice(), &config(), async |event| {
-        decoded.push(event);
-        Ok::<_, Infallible>(())
-    })
-    .await
-    .unwrap();
+    let decoded = read_all(output.as_slice(), &config()).await.unwrap();
     assert!(matches!(decoded.first(), Some(OntologyEvent::Ontology(_))));
     assert_eq!(decoded[1..], events);
 }

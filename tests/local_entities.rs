@@ -1,8 +1,11 @@
-use std::{convert::Infallible, num::NonZeroUsize};
+mod common;
+
+use common::{read_all, read_until_error};
+use std::num::NonZeroUsize;
 
 use iri_rfc3987::Iri;
 use owl_structural_model::{Annotation, AnnotationValue, OwlLiteral};
-use owl_xml_codec::{Config, Error, OntologyEvent, read};
+use owl_xml_codec::{Config, Error, OntologyEvent};
 
 fn iri(raw: &str) -> Iri<String> {
     Iri::parse_owned(raw.to_owned()).unwrap()
@@ -22,13 +25,7 @@ text'>]>
 <o:Ontology xmlns:o="http://www.w3.org/2002/07/owl#">
 <o:Annotation><o:AnnotationProperty IRI="&prop;"/><o:Literal>&text;</o:Literal></o:Annotation>
 </o:Ontology>"#;
-    let mut events = Vec::new();
-    read(source.as_slice(), &config(), async |event| {
-        events.push(event);
-        Ok::<_, Infallible>(())
-    })
-    .await
-    .unwrap();
+    let events = read_all(source.as_slice(), &config()).await.unwrap();
     assert_eq!(
         events[1],
         OntologyEvent::OntologyAnnotation(Box::new(Annotation::new(
@@ -50,18 +47,8 @@ async fn refuses_nonlocal_nested_or_out_of_order_declarations() {
         r#"<!DOCTYPE Ontology [<!ATTLIST Ontology ontologyIRI CDATA "urn:x">]>"#,
     ] {
         let xml = format!("{prolog}{ROOT}");
-        let mut events = Vec::new();
-        assert!(
-            matches!(
-                read(xml.as_bytes(), &config(), async |event| {
-                    events.push(event);
-                    Ok::<_, Infallible>(())
-                })
-                .await,
-                Err(Error::Unsupported(_))
-            ),
-            "{prolog}"
-        );
+        let (events, result) = read_until_error(xml.as_bytes(), &config()).await;
+        assert!(matches!(result, Err(Error::Unsupported(_))), "{prolog}");
         assert!(events.is_empty());
     }
     for xml in [
@@ -73,7 +60,7 @@ async fn refuses_nonlocal_nested_or_out_of_order_declarations() {
     ] {
         assert!(
             matches!(
-                read(xml.as_bytes(), &config(), async |_| Ok::<_, Infallible>(())).await,
+                read_all(xml.as_bytes(), &config()).await,
                 Err(Error::Syntax(_) | Error::Xml(_))
             ),
             "{xml}"
@@ -92,14 +79,7 @@ async fn expanded_attribute_bytes_are_bounded_before_element_emission() {
         NonZeroUsize::new(128).unwrap(),
         NonZeroUsize::new(4).unwrap(),
     );
-    let mut count = 0;
-    assert!(matches!(
-        read(xml.as_bytes(), &config, async |_| {
-            count += 1;
-            Ok::<_, Infallible>(())
-        })
-        .await,
-        Err(Error::EventLimit { limit: 128 })
-    ));
-    assert_eq!(count, 0);
+    let (events, result) = read_until_error(xml.as_bytes(), &config).await;
+    assert!(matches!(result, Err(Error::EventLimit { limit: 128 })));
+    assert!(events.is_empty());
 }

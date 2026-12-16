@@ -1,10 +1,13 @@
+mod common;
+
+use common::{read_all, read_available};
 use iri_rfc3987::Iri;
 use owl_structural_model::{
     Annotation, AnnotationValue, Axiom, AxiomAnnotations, ClassExpression, DataRange,
     FacetRestriction, OntologyId, OwlLiteral,
 };
-use owl_xml_codec::{Config, Error, OntologyEvent, OwlXmlWriter, WriteLimits, read};
-use std::{convert::Infallible, num::NonZeroUsize};
+use owl_xml_codec::{Config, Error, OntologyEvent, OwlXmlWriter, WriteLimits};
+use std::num::NonZeroUsize;
 
 fn iri(value: &str) -> Iri<String> {
     Iri::parse_owned(value.to_owned()).unwrap()
@@ -112,17 +115,9 @@ async fn data_property_schema_axioms_round_trip() {
     }
     writer.finish().await.unwrap();
     let xml = writer.into_inner();
-    let mut events = Vec::new();
-    read(
-        xml.as_slice(),
-        &Config::new(iri("urn:base"), limit(4096)),
-        async |event| {
-            events.push(event);
-            Ok::<_, Infallible>(())
-        },
-    )
-    .await
-    .unwrap();
+    let events = read_all(xml.as_slice(), &Config::new(iri("urn:base"), limit(4096)))
+        .await
+        .unwrap();
     assert_eq!(events[1..], expected);
 }
 
@@ -149,12 +144,7 @@ async fn refuses_malformed_schema_axiom_operands() {
     ] {
         let xml = format!(r#"<Ontology xmlns="http://www.w3.org/2002/07/owl#">{axiom}</Ontology>"#);
         assert!(matches!(
-            read(
-                xml.as_bytes(),
-                &Config::new(iri("urn:base"), limit(4096)),
-                async |_| Ok::<_, Infallible>(())
-            )
-            .await,
+            read_all(xml.as_bytes(), &Config::new(iri("urn:base"), limit(4096))).await,
             Err(Error::Syntax(_))
         ));
     }
@@ -167,11 +157,12 @@ async fn data_property_list_stops_at_node_budget_before_eof() {
     input.write_all(br#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><EquivalentDataProperties><DataProperty IRI="urn:p"/><DataProperty IRI="urn:q"/><DataProperty IRI="urn:r"/>"#).await.unwrap();
     let config =
         Config::new(iri("urn:base"), limit(4096)).with_structure_limits(limit(8), limit(3));
-    let result = read(source, &config, async |event| {
-        assert!(!matches!(event, OntologyEvent::Axiom(_)));
-        Ok::<_, Infallible>(())
-    })
-    .await;
+    let (events, result) = read_available(source, &config).await;
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, OntologyEvent::Axiom(_)))
+    );
     assert!(matches!(result, Err(Error::StructureLimit("axiom nodes"))));
 }
 
@@ -181,7 +172,7 @@ async fn recursive_ranges_respect_reader_and_writer_depth_limits() {
     for depth in [3, 4] {
         let config = Config::new(iri("urn:base"), limit(4096))
             .with_structure_limits(limit(depth), limit(16));
-        let result = read(xml.as_slice(), &config, async |_| Ok::<_, Infallible>(())).await;
+        let result = read_all(xml.as_slice(), &config).await;
         if depth == 3 {
             assert!(matches!(
                 result,
@@ -228,11 +219,12 @@ async fn data_enumeration_stops_at_node_budget_before_eof() {
     input.write_all(br#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><DatatypeDefinition><Datatype IRI="urn:d"/><DataOneOf><Literal>x</Literal><Literal>x</Literal>"#).await.unwrap();
     let config =
         Config::new(iri("urn:base"), limit(4096)).with_structure_limits(limit(8), limit(4));
-    let result = read(source, &config, async |event| {
-        assert!(!matches!(event, OntologyEvent::Axiom(_)));
-        Ok::<_, Infallible>(())
-    })
-    .await;
+    let (events, result) = read_available(source, &config).await;
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, OntologyEvent::Axiom(_)))
+    );
     assert!(matches!(result, Err(Error::StructureLimit("axiom nodes"))));
 }
 
@@ -241,18 +233,14 @@ async fn facet_iri_uses_its_scoped_base() {
     let xml = br##"<Ontology xmlns="http://www.w3.org/2002/07/owl#" xml:base="https://example.org/ontology"><Prefix name="xsd" IRI="http://www.w3.org/2001/XMLSchema#"/><DatatypeDefinition><Datatype IRI="urn:d"/><DatatypeRestriction><Datatype abbreviatedIRI="xsd:integer"/><FacetRestriction xml:base="http://www.w3.org/2001/XMLSchema" facet="#minInclusive"><Literal datatypeIRI="http://www.w3.org/2001/XMLSchema#integer">01</Literal></FacetRestriction></DatatypeRestriction></DatatypeDefinition></Ontology>"##;
     let integer = iri("http://www.w3.org/2001/XMLSchema#integer");
     let mut actual = None;
-    read(
-        xml.as_slice(),
-        &Config::new(iri("urn:base"), limit(4096)),
-        async |event| {
-            if let OntologyEvent::Axiom(axiom) = event {
-                actual = Some(*axiom);
-            }
-            Ok::<_, Infallible>(())
-        },
-    )
-    .await
-    .unwrap();
+    for event in read_all(xml.as_slice(), &Config::new(iri("urn:base"), limit(4096)))
+        .await
+        .unwrap()
+    {
+        if let OntologyEvent::Axiom(axiom) = event {
+            actual = Some(*axiom);
+        };
+    }
     let expected = Axiom::datatype_definition(
         iri("urn:d"),
         DataRange::datatype_restriction(
@@ -274,10 +262,11 @@ async fn facet_literal_stops_at_node_budget_before_eof() {
     input.write_all(br#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><DatatypeDefinition><Datatype IRI="urn:d"/><DatatypeRestriction><Datatype IRI="urn:type"/><FacetRestriction facet="urn:facet"><Literal>x</Literal>"#).await.unwrap();
     let config =
         Config::new(iri("urn:base"), limit(4096)).with_structure_limits(limit(8), limit(5));
-    let result = read(source, &config, async |event| {
-        assert!(!matches!(event, OntologyEvent::Axiom(_)));
-        Ok::<_, Infallible>(())
-    })
-    .await;
+    let (events, result) = read_available(source, &config).await;
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, OntologyEvent::Axiom(_)))
+    );
     assert!(matches!(result, Err(Error::StructureLimit("axiom nodes"))));
 }
