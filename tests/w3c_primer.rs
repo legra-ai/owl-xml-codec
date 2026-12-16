@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, convert::Infallible, num::NonZeroUsize};
 
 use iri_rfc3987::Iri;
 use owl_structural_model::{Axiom, ClassExpression, KeyProperties, OntologyId};
-use owl_xml_codec::{Config, Error, OntologyEvent, OwlXmlWriter, WriteLimits, read};
+use owl_xml_codec::{Config, OntologyEvent, OwlXmlWriter, WriteLimits, read};
 
 const PRIMER: &str = include_str!("w3c/primer-section-13.owl.xml");
 const PROLOG: &str = concat!(
@@ -124,13 +124,14 @@ async fn primer_complete_ontology_round_trips_after_offline_entity_expansion() {
 }
 
 #[tokio::test]
-async fn unadapted_primer_reports_unhandled_dtd_before_emission() {
-    let mut count = 0;
-    let result = read(PRIMER.as_bytes(), &config(), async |_| {
-        count += 1;
-        Ok::<_, Infallible>(())
-    })
-    .await;
-    assert!(matches!(result, Err(Error::Unsupported("DTD"))));
-    assert_eq!(count, 0);
+async fn unadapted_primer_matches_the_expanded_event_stream() {
+    let expanded = PRIMER
+        .strip_prefix(PROLOG)
+        .unwrap()
+        .replace("&xsd;", "http://www.w3.org/2001/XMLSchema#")
+        .replace("&rdfs;", "http://www.w3.org/2000/01/rdf-schema#");
+    assert_eq!(
+        events(PRIMER.as_bytes()).await,
+        events(expanded.as_bytes()).await
+    );
 }
