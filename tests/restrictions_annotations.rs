@@ -116,3 +116,72 @@ async fn has_value_and_self_restrictions_round_trip() {
         );
     }
 }
+
+#[tokio::test]
+async fn nested_boolean_class_expressions_round_trip() {
+    let axiom = Axiom::sub_class_of(
+        ClassExpression::named(iri("urn:A")),
+        ClassExpression::object_intersection_of(vec![
+            ClassExpression::object_some_values_from(
+                ObjectPropertyExpression::named(iri("urn:p")),
+                ClassExpression::object_union_of(vec![
+                    ClassExpression::named(iri("urn:B")),
+                    ClassExpression::named(iri("urn:B")),
+                ])
+                .unwrap(),
+            ),
+            ClassExpression::object_complement_of(ClassExpression::named(iri("urn:C"))),
+        ])
+        .unwrap(),
+    );
+    let event = OntologyEvent::Axiom(Box::new(axiom));
+    let mut writer = OwlXmlWriter::new(
+        Vec::new(),
+        WriteLimits {
+            event_bytes: NonZeroUsize::new(4096).unwrap(),
+            prefixes: 0,
+        },
+    );
+    writer
+        .write_event(&OntologyEvent::Ontology(OntologyId::anonymous()))
+        .await
+        .unwrap();
+    writer.write_event(&event).await.unwrap();
+    writer.finish().await.unwrap();
+    assert_eq!(decoded(&writer.into_inner()).await.unwrap()[1], event);
+}
+
+#[tokio::test]
+async fn boolean_class_expressions_require_exact_constructor_arity() {
+    for body in [
+        r#"<ObjectIntersectionOf><Class IRI="urn:B"/></ObjectIntersectionOf>"#,
+        "<ObjectUnionOf/>",
+        r#"<ObjectComplementOf><Class IRI="urn:B"/><Class IRI="urn:C"/></ObjectComplementOf>"#,
+    ] {
+        let xml = format!(
+            r#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><SubClassOf><Class IRI="urn:A"/>{body}</SubClassOf></Ontology>"#
+        );
+        assert!(matches!(
+            decoded(xml.as_bytes()).await,
+            Err(owl_xml_codec::Error::Syntax(_))
+        ));
+    }
+}
+
+#[tokio::test]
+async fn boolean_class_list_stops_at_node_budget_before_eof() {
+    use tokio::io::AsyncWriteExt;
+    let (mut input, source) = tokio::io::duplex(512);
+    input.write_all(br#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><SubClassOf><Class IRI="urn:A"/><ObjectUnionOf><Class IRI="urn:B"/><Class IRI="urn:C"/>"#).await.unwrap();
+    let config = Config::new(iri("urn:base"), NonZeroUsize::new(4096).unwrap())
+        .with_structure_limits(NonZeroUsize::new(8).unwrap(), NonZeroUsize::new(4).unwrap());
+    let result = read(source, &config, async |event| {
+        assert!(!matches!(event, OntologyEvent::Axiom(_)));
+        Ok::<_, Infallible>(())
+    })
+    .await;
+    assert!(matches!(
+        result,
+        Err(owl_xml_codec::Error::StructureLimit("axiom nodes"))
+    ));
+}

@@ -71,4 +71,6 @@ The reader accepts up to 1024 individuals per axiom.
 
 DataPropertyAssertion and NegativeDataPropertyAssertion support named properties and named individuals. Literals share the OWL/XML annotation literal codec.
 
+The class-expression reader and writer support nested ObjectIntersectionOf, ObjectUnionOf, and ObjectComplementOf wherever they already accept complex class operands. Existing per-axiom node, nesting depth, and writer event limits apply.
+
 DataPropertyDomain, DataPropertyRange, DatatypeDefinition, and FunctionalDataProperty support axiom annotations. Domain operands are named classes. DataPropertyRange and DatatypeDefinition share a data range grammar supporting named datatypes and nested DataIntersectionOf, DataUnionOf, DataComplementOf, and DataOneOf. The reader's node and depth limits bound that nesting, and the writer uses its event byte and depth limits. DataOneOf preserves lexical forms and repeated literals. DatatypeRestriction preserves the named datatype, facet IRIs and exact literal values. Datatype-specific facet validity is a semantic validation concern. SubDataPropertyOf, EquivalentDataProperties, and DisjointDataProperties support named data properties. The per-axiom node limit bounds list operands.
