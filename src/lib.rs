@@ -113,6 +113,8 @@ pub enum Error<E> {
     PrefixLimit { limit: usize },
     #[error("OWL/XML class axiom exceeds {limit} list operands")]
     ClassOperandLimit { limit: usize },
+    #[error("OWL/XML individual list exceeds {limit} operands")]
+    IndividualOperandLimit { limit: usize },
     #[error("OWL/XML object property chain exceeds {limit} members")]
     PropertyChainLimit { limit: usize },
     #[error("OWL/XML structural limit exceeded: {0}")]

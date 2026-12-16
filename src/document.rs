@@ -47,6 +47,10 @@ enum Kind {
     },
     SelfRestriction(Option<ObjectPropertyExpression>),
     NamedIndividual(Iri<String>),
+    IndividualRelation {
+        same: bool,
+        members: Vec<Individual>,
+    },
     AnnotationProperty(Iri<String>),
     AnnotationValue(AnnotationValue),
     TextValue(TextKind, String),
@@ -191,6 +195,7 @@ impl<'a> Machine<'a> {
                 Kind::Declaration(_)
                     | Kind::Classes(..)
                     | Kind::Properties(_)
+                    | Kind::IndividualRelation { .. }
                     | Kind::Annotation { .. }
             )
         });
@@ -234,6 +239,13 @@ impl<'a> Machine<'a> {
                         }
                         "Import" => (Phase::Import, Kind::Import(String::new())),
                         "Declaration" => (Phase::Axiom, Kind::Declaration(None)),
+                        "SameIndividual" | "DifferentIndividuals" => (
+                            Phase::Axiom,
+                            Kind::IndividualRelation {
+                                same: local.as_ref() == "SameIndividual",
+                                members: Vec::new(),
+                            },
+                        ),
                         "ClassAssertion" => (Phase::Axiom, Kind::ClassAssertion(None, None)),
                         member => (
                             Phase::Axiom,
@@ -260,6 +272,20 @@ impl<'a> Machine<'a> {
                     };
                     let iri = entity_iri(&mut attrs, &base, &self.prefixes)?;
                     Kind::Entity(Entity::new(kind, iri))
+                }
+                Some(Kind::IndividualRelation { members, .. }) => {
+                    if members.len() == 1024 {
+                        return Err(Error::IndividualOperandLimit { limit: 1024 });
+                    }
+                    match local.as_ref() {
+                        "NamedIndividual" => {
+                            Kind::NamedIndividual(entity_iri(&mut attrs, &base, &self.prefixes)?)
+                        }
+                        "AnonymousIndividual" => {
+                            return Err(Error::Unsupported("anonymous individual"));
+                        }
+                        _ => return Err(Error::Syntax("expected named individual")),
+                    }
                 }
                 Some(Kind::ClassAssertion(None, None)) if local.as_ref() == "Class" => {
                     Kind::Entity(Entity::class(entity_iri(
@@ -437,6 +463,15 @@ impl<'a> Machine<'a> {
                     "class assertion needs a class and a named individual",
                 ));
             }
+            Kind::IndividualRelation { same, members } => {
+                let axiom = if same {
+                    Axiom::same_individual(members)
+                } else {
+                    Axiom::different_individuals(members)
+                }
+                .map_err(|_| Error::Syntax("at least two individuals"))?;
+                OntologyEvent::Axiom(Box::new(axiom))
+            }
             Kind::NamedIndividual(iri) => {
                 match self.frames.last_mut().map(|frame| &mut frame.kind) {
                     Some(Kind::ValueRestriction {
@@ -449,6 +484,9 @@ impl<'a> Machine<'a> {
                         [slot @ None, _] | [_, slot @ None],
                     ))) => {
                         *slot = Some(iri);
+                    }
+                    Some(Kind::IndividualRelation { members, .. }) => {
+                        members.push(Individual::Named(iri))
                     }
                     _ => return Err(Error::Syntax("unexpected named individual")),
                 }
