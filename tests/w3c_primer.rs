@@ -1,8 +1,11 @@
-use std::{collections::BTreeMap, convert::Infallible, num::NonZeroUsize};
+mod common;
+
+use common::read_until_error;
+use std::{collections::BTreeMap, num::NonZeroUsize};
 
 use iri_rfc3987::Iri;
 use owl_structural_model::{Axiom, ClassExpression, KeyProperties, OntologyId};
-use owl_xml_codec::{Config, OntologyEvent, OwlXmlWriter, WriteLimits, read};
+use owl_xml_codec::{Config, OntologyEvent, OwlXmlWriter, WriteLimits};
 
 const PRIMER: &str = include_str!("w3c/primer-section-13.owl.xml");
 const PROLOG: &str = concat!(
@@ -25,12 +28,7 @@ fn config() -> Config {
 }
 
 async fn events(source: &[u8]) -> Vec<OntologyEvent> {
-    let mut events = Vec::new();
-    let result = read(source, &config(), async |event| {
-        events.push(event);
-        Ok::<_, Infallible>(())
-    })
-    .await;
+    let (events, result) = read_until_error(source, &config()).await;
     assert!(result.is_ok(), "after {} events: {result:?}", events.len());
     events
 }

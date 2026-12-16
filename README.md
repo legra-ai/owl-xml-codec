@@ -2,10 +2,11 @@
 
 Rust reader and writer for a subset of OWL/XML.
 
-The first reader streams a UTF-8 XML 1.0 subset over Tokio. It emits ontology
+`OwlXmlReader` streams a UTF-8 XML 1.0 subset over Tokio and yields one
+`OntologyEvent` per `next_event().await`. It emits ontology
 identity, prefix declarations, import IRIs, all six entity declaration kinds,
 and named-class `SubClassOf`, `EquivalentClasses`, `DisjointClasses`, and
-`DisjointUnion` axioms through an awaited sink. The seven unary
+`DisjointUnion` axioms. The seven unary
 object-property characteristic axioms accept named properties and
 `ObjectInverseOf` expressions. `SubObjectPropertyOf` and
 `InverseObjectProperties` support those same operands. The equivalent and
@@ -32,9 +33,30 @@ values use the caller-provided document scope.
 
 Input, individual XML events, import text, prefix storage, and n-ary class
 axiom list operands have separate limits. The default class list limit is
-1024, configurable with `Config::with_class_operand_limit`. Backpressure stops the parser at the current event with at most 8 KiB
-of source read-ahead. Use a transactional sink if a later parse error must
-roll back previously accepted events.
+1024, configurable with `Config::with_class_operand_limit`. The reader reads
+XML only while the caller pulls, with at most 8 KiB of source read-ahead.
+After an error it yields `Error::Failed`. Use a transactional consumer if a
+later parse error must roll back previously pulled events.
+
+```rust
+use std::num::NonZeroUsize;
+
+use iri_rfc3987::Iri;
+use owl_xml_codec::{Config, Error, OwlXmlReader};
+use tokio::io::AsyncRead;
+
+async fn print_events(source: impl AsyncRead + Unpin) -> Result<(), Error> {
+    let config = Config::new(
+        Iri::parse_owned("https://example.org/".to_owned()).unwrap(),
+        NonZeroUsize::new(64 * 1024 * 1024).unwrap(),
+    );
+    let mut reader = OwlXmlReader::new(source, config);
+    while let Some(event) = reader.next_event().await? {
+        println!("{event:?}");
+    }
+    Ok(())
+}
+```
 
 Ontology annotations are emitted as `OntologyEvent::OntologyAnnotation`
 between imports and axioms. They use the same nested annotation, scope, and

@@ -1,11 +1,14 @@
-use std::{convert::Infallible, num::NonZeroUsize, task::Poll};
+mod common;
+
+use common::{read_all, read_available, read_until_error};
+use std::num::NonZeroUsize;
 
 use iri_rfc3987::Iri;
 use owl_structural_model::{
     Annotation, AnnotationValue, Axiom, AxiomAnnotations, ClassExpression, KeyProperties,
     ObjectPropertyExpression,
 };
-use owl_xml_codec::{Config, Error, OntologyEvent, OwlXmlWriter, WriteLimits, read};
+use owl_xml_codec::{Config, Error, OntologyEvent, OwlXmlWriter, WriteLimits};
 use tokio::io::{AsyncWriteExt, duplex};
 
 fn iri(raw: &str) -> Iri<String> {
@@ -21,14 +24,7 @@ fn config() -> Config {
 }
 
 async fn decode(source: &[u8]) -> Vec<OntologyEvent> {
-    let mut events = Vec::new();
-    read(source, &config(), async |event| {
-        events.push(event);
-        Ok::<_, Infallible>(())
-    })
-    .await
-    .unwrap();
-    events
+    read_all(source, &config()).await.unwrap()
 }
 
 #[tokio::test]
@@ -106,18 +102,8 @@ async fn rejects_key_arity_types_and_order_before_emission() {
         let xml = format!(
             r#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><HasKey>{operands}</HasKey></Ontology>"#
         );
-        let mut events = Vec::new();
-        assert!(
-            matches!(
-                read(xml.as_bytes(), &config(), async |event| {
-                    events.push(event);
-                    Ok::<_, Infallible>(())
-                })
-                .await,
-                Err(Error::Syntax(_))
-            ),
-            "{operands}"
-        );
+        let (events, result) = read_until_error(xml.as_bytes(), &config()).await;
+        assert!(matches!(result, Err(Error::Syntax(_))), "{operands}");
         assert!(matches!(events.as_slice(), [OntologyEvent::Ontology(_)]));
     }
 }
@@ -127,20 +113,7 @@ async fn key_size_limit_applies_before_waiting_for_open_operand() {
     let (mut input, source) = duplex(512);
     input.write_all(br#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><HasKey><Class IRI="urn:c"/><DataProperty IRI="urn:p"/><DataProperty>"#).await.unwrap();
     let config = config().with_structure_limits(size(8), size(3));
-    let mut events = Vec::new();
-    {
-        let mut reading = std::pin::pin!(read(source, &config, async |event| {
-            events.push(event);
-            Ok::<_, Infallible>(())
-        }));
-        std::future::poll_fn(|cx| {
-            assert!(matches!(
-                reading.as_mut().poll(cx),
-                Poll::Ready(Err(Error::StructureLimit("axiom nodes")))
-            ));
-            Poll::Ready(())
-        })
-        .await;
-    }
+    let (events, result) = read_available(source, &config).await;
+    assert!(matches!(result, Err(Error::StructureLimit("axiom nodes"))));
     assert!(matches!(events.as_slice(), [OntologyEvent::Ontology(_)]));
 }

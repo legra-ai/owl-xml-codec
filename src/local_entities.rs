@@ -10,11 +10,12 @@ use crate::{
 /// The supported internal subset contains only text-only general entities.
 pub(crate) struct LocalEntities {
     pub(crate) root: String,
+    // bounded: declared in one DOCTYPE event, capped by the per-event input budget.
     values: BTreeMap<String, String>,
 }
 
 impl LocalEntities {
-    pub(crate) fn parse<E>(input: &str) -> Result<Self, Error<E>> {
+    pub(crate) fn parse(input: &str) -> Result<Self, Error> {
         check_text(input)?;
         let name_end = input
             .find(|c| xml_space(c) || c == '[')
@@ -96,7 +97,7 @@ impl LocalEntities {
     }
 }
 
-fn entity_name<E>(declaration: &str) -> Result<(&str, &str), Error<E>> {
+fn entity_name(declaration: &str) -> Result<(&str, &str), Error> {
     let trimmed = declaration.trim_start_matches(xml_space);
     if trimmed.len() == declaration.len() {
         return Err(Error::Syntax("expected whitespace before XML entity name"));

@@ -1,10 +1,15 @@
-use std::{convert::Infallible, num::NonZeroUsize, task::Poll};
+mod common;
+
+use common::{pull_ready, read_all, read_until_error};
+use std::num::NonZeroUsize;
 
 use iri_rfc3987::Iri;
 use owl_structural_model::{
     Annotation, AnnotationValue, AxiomAnnotations, BlankNodeId, OwlLiteral,
 };
-use owl_xml_codec::{Config, Error, OntologyEvent, OwlXmlWriter, WriteError, WriteLimits, read};
+use owl_xml_codec::{
+    Config, Error, OntologyEvent, OwlXmlReader, OwlXmlWriter, WriteError, WriteLimits,
+};
 use tokio::io::{AsyncWriteExt, duplex};
 
 fn iri(raw: &str) -> Iri<String> {
@@ -20,14 +25,7 @@ fn config() -> Config {
 }
 
 async fn decode(source: &[u8]) -> Vec<OntologyEvent> {
-    let mut events = Vec::new();
-    read(source, &config(), async |event| {
-        events.push(event);
-        Ok::<_, Infallible>(())
-    })
-    .await
-    .unwrap();
-    events
+    read_all(source, &config()).await.unwrap()
 }
 
 const DOCUMENT: &[u8] =
@@ -98,25 +96,20 @@ async fn ontology_annotations_are_distinct_ordered_events() {
 }
 
 #[tokio::test]
-async fn sink_stop_at_ontology_annotation_does_not_wait_for_next_member() {
+async fn ontology_annotation_does_not_wait_for_next_member() {
     let (mut input, source) = duplex(512);
     input.write_all(br#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><Annotation><AnnotationProperty IRI="urn:p"/><IRI>urn:v</IRI></Annotation>"#).await.unwrap();
     let config = config();
-    let mut reading = std::pin::pin!(read(source, &config, async |event| {
-        match event {
-            OntologyEvent::Ontology(_) => Ok(()),
-            OntologyEvent::OntologyAnnotation(_) => Err("stop"),
-            other => panic!("unexpected event: {other:?}"),
-        }
-    }));
-    std::future::poll_fn(|cx| {
-        assert!(matches!(
-            reading.as_mut().poll(cx),
-            Poll::Ready(Err(owl_xml_codec::Error::Sink("stop")))
-        ));
-        Poll::Ready(())
-    })
-    .await;
+    let mut reader = OwlXmlReader::new(source, config);
+    assert!(matches!(
+        pull_ready(&mut reader).await,
+        Ok(Some(OntologyEvent::Ontology(_)))
+    ));
+    assert!(matches!(
+        pull_ready(&mut reader).await,
+        Ok(Some(OntologyEvent::OntologyAnnotation(_)))
+    ));
+    drop(input);
 }
 
 #[tokio::test]
@@ -129,15 +122,11 @@ async fn rejects_ontology_annotations_and_imports_out_of_order() {
     ] {
         let source =
             format!(r#"<Ontology xmlns="http://www.w3.org/2002/07/owl#">{members}</Ontology>"#);
-        let mut count = 0;
+        let (events, result) = read_until_error(source.as_bytes(), &config()).await;
         assert!(matches!(
-            read(source.as_bytes(), &config(), async |_| {
-                count += 1;
-                Ok::<_, Infallible>(())
-            })
-            .await,
+            result,
             Err(Error::Syntax("out-of-order ontology member"))
         ));
-        assert_eq!(count, 2);
+        assert_eq!(events.len(), 2);
     }
 }

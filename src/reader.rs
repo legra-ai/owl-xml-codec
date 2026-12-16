@@ -1,0 +1,219 @@
+//! The pull reader: one XML event read per pull until an ontology event completes.
+
+use quick_xml::events::Event;
+use quick_xml::{Reader, name::NamespaceResolver};
+use tokio::io::{AsyncRead, AsyncReadExt, BufReader, Take};
+
+use crate::document::{Machine, check_text};
+use crate::event_input::EventInput;
+use crate::local_entities::LocalEntities;
+use crate::{Config, Error, OntologyEvent};
+
+/// The source may read ahead by at most one buffer of this size.
+const READ_AHEAD: usize = 8192;
+
+type Source<R> = Reader<EventInput<BufReader<Take<R>>>>;
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum State {
+    Fresh,
+    Reading,
+    Complete,
+    Failed,
+}
+
+/// Decodes UTF-8 XML 1.0 OWL/XML and yields one ontology event per pull.
+///
+/// A DOCTYPE may declare document-local, text-only general entities within the
+/// event budget. External subsets, nested entity references, and markup in
+/// entity replacements are unsupported.
+///
+/// An import event reports its resolved IRI. Callers decide how to load it.
+/// The source can read ahead up to 8 KiB, and the reader reads further XML
+/// events only while the caller pulls. After an error the reader yields
+/// [`Error::Failed`]. Cancelling a pending [`OwlXmlReader::next_event`]
+/// future may lose input; drop the reader then.
+pub struct OwlXmlReader<R> {
+    source: Source<R>,
+    // bounded: the bytes of one XML event, capped by the per-event input budget.
+    buffer: Vec<u8>,
+    machine: Machine,
+    // bounded: in-scope declarations of the open elements, capped by the
+    // nesting depth limit and the per-event input budget.
+    namespaces: NamespaceResolver,
+    entities: Option<LocalEntities>,
+    root_started: bool,
+    state: State,
+}
+
+impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
+    pub fn new(source: R, config: Config) -> Self {
+        let mut source = Reader::from_reader(EventInput::new(BufReader::with_capacity(
+            READ_AHEAD,
+            source.take((config.max_bytes as u64).saturating_add(1)),
+        )));
+        source.config_mut().expand_empty_elements = true;
+        source.config_mut().check_comments = true;
+        Self {
+            source,
+            buffer: Vec::new(),
+            machine: Machine::new(config),
+            namespaces: NamespaceResolver::default(),
+            entities: None,
+            root_started: false,
+            state: State::Fresh,
+        }
+    }
+
+    /// Pull the next ontology event, or `None` once the document is complete.
+    pub async fn next_event(&mut self) -> Result<Option<OntologyEvent>, Error> {
+        let result = match self.state {
+            State::Failed => return Err(Error::Failed),
+            State::Complete => return Ok(None),
+            State::Fresh => match self.check_config() {
+                Ok(()) => self.pull().await,
+                Err(error) => Err(error),
+            },
+            State::Reading => self.pull().await,
+        };
+        if result.is_err() {
+            self.state = State::Failed;
+        }
+        result
+    }
+
+    fn check_config(&self) -> Result<(), Error> {
+        let config = &self.machine.config;
+        if config
+            .blank_node_scope
+            .as_ref()
+            .is_some_and(|scope| scope.as_str().len() > config.max_event_bytes)
+        {
+            return Err(Error::StructureLimit("blank-node scope bytes"));
+        }
+        Ok(())
+    }
+
+    async fn pull(&mut self) -> Result<Option<OntologyEvent>, Error> {
+        loop {
+            if let Some(event) = self.read_event().await? {
+                return Ok(Some(event));
+            }
+            if self.state == State::Complete {
+                return Ok(None);
+            }
+        }
+    }
+
+    /// Read and apply one XML event, returning the ontology event it completes.
+    async fn read_event(&mut self) -> Result<Option<OntologyEvent>, Error> {
+        let max_bytes = self.machine.config.max_bytes;
+        let max_event_bytes = self.machine.config.max_event_bytes;
+        let declaration_allowed = self.state == State::Fresh;
+        self.state = State::Reading;
+        self.buffer.clear();
+        self.source.get_mut().begin(max_event_bytes);
+        let result = self.source.read_event_into_async(&mut self.buffer).await;
+        if self.source.buffer_position() > max_bytes as u64
+            || self.source.get_ref().inner().get_ref().limit() == 0
+        {
+            return Err(Error::InputLimit { limit: max_bytes });
+        }
+        if self.source.get_ref().exceeded() {
+            return Err(Error::EventLimit {
+                limit: max_event_bytes,
+            });
+        }
+        let event = result.map_err(|error| match error {
+            quick_xml::Error::Io(error) => Error::Io(error),
+            error => Error::Xml(error),
+        })?;
+        let machine = &mut self.machine;
+        Ok(match event {
+            Event::Start(element) => {
+                if !std::mem::replace(&mut self.root_started, true)
+                    && let Some(dtd) = &self.entities
+                    && element.name().as_ref() != dtd.root.as_str()
+                {
+                    return Err(Error::Syntax("DOCTYPE does not name the root element"));
+                }
+                machine.start(&mut self.namespaces, &element, self.entities.as_ref())?
+            }
+            Event::End(_) => {
+                let output = machine.end()?;
+                self.namespaces.pop();
+                output
+            }
+            Event::Text(value) => {
+                check_text(value.as_ref())?;
+                machine.append(&value.xml10_content())?;
+                None
+            }
+            Event::CData(value) => {
+                check_text(value.as_ref())?;
+                if !machine.in_text() {
+                    return Err(Error::Syntax("CDATA outside text value"));
+                }
+                machine.append(&value.xml10_content())?;
+                None
+            }
+            Event::GeneralRef(value) => {
+                if !machine.in_text() {
+                    return Err(Error::Syntax("entity reference outside text value"));
+                }
+                if let Some(c) = value.resolve_char_ref()? {
+                    machine.append(c.encode_utf8(&mut [0; 4]))?;
+                } else {
+                    let name = value.as_ref();
+                    let replacement = quick_xml::escape::resolve_predefined_entity(name)
+                        .or_else(|| self.entities.as_ref().and_then(|table| table.get(name)))
+                        .ok_or(Error::Unsupported("undeclared XML entity"))?;
+                    machine.append(replacement)?;
+                }
+                None
+            }
+            Event::Comment(value) => {
+                check_text(value.as_ref())?;
+                None
+            }
+            Event::PI(value) => {
+                check_text(value.as_ref())?;
+                None
+            }
+            Event::Decl(value) if declaration_allowed => {
+                let encoding = value
+                    .encoding()
+                    .transpose()
+                    .map_err(|_| Error::Syntax("invalid XML encoding declaration"))?;
+                if value.version()?.as_ref() != "1.0"
+                    || encoding.is_some_and(|name| !name.eq_ignore_ascii_case("UTF-8"))
+                {
+                    return Err(Error::Unsupported("only UTF-8 XML 1.0"));
+                }
+                None
+            }
+            Event::Decl(_) | Event::Empty(_) => return Err(Error::Syntax("unexpected XML event")),
+            Event::DocType(value) => {
+                if self.root_started || self.entities.is_some() {
+                    return Err(Error::Syntax("DOCTYPE must occur once before the root"));
+                }
+                let dtd = LocalEntities::parse(value.as_ref())?;
+                if !self.buffer.starts_with(b"<!DOCTYPE")
+                    || !self
+                        .buffer
+                        .get(9)
+                        .is_some_and(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
+                {
+                    return Err(Error::Syntax("invalid DOCTYPE opener"));
+                }
+                self.entities = Some(dtd);
+                None
+            }
+            Event::Eof if machine.closed() => {
+                self.state = State::Complete;
+                None
+            }
+            Event::Eof => return Err(Error::Syntax("missing or incomplete Ontology root")),
+        })
+    }
+}

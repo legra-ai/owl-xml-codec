@@ -1,8 +1,11 @@
-use std::{convert::Infallible, num::NonZeroUsize};
+mod common;
+
+use common::read_all;
+use std::num::NonZeroUsize;
 
 use iri_rfc3987::Iri;
 use owl_structural_model::{Axiom, ClassExpression, Entity, OntologyId};
-use owl_xml_codec::{Config, Error, OntologyEvent, read};
+use owl_xml_codec::{Config, Error, OntologyEvent, OwlXmlReader};
 
 fn iri(value: &str) -> Iri<String> {
     Iri::parse_owned(value.into()).unwrap()
@@ -24,13 +27,7 @@ async fn streams_ontology_identity_imports_and_shared_axioms() {
         <o:Declaration><o:Class abbreviatedIRI="ex:Book"/></o:Declaration>
         <o:SubClassOf><o:Class abbreviatedIRI="ex:Book"/><o:Class IRI="Thing"/></o:SubClassOf>
     </o:Ontology>"#;
-    let mut events = Vec::new();
-    read(source.as_slice(), &config(), async |item| {
-        events.push(item);
-        Ok::<_, Infallible>(())
-    })
-    .await
-    .unwrap();
+    let events = read_all(source.as_slice(), &config()).await.unwrap();
     assert_eq!(
         events,
         [
@@ -64,7 +61,7 @@ async fn checks_namespace_arity_and_unknown_prefixes() {
         r#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><Declaration><Class IRI="urn:c" abbreviatedIRI="x:C"/></Declaration></Ontology>"#,
     ] {
         assert!(matches!(
-            read(source.as_bytes(), &cfg, async |_| Ok::<_, Infallible>(())).await,
+            read_all(source.as_bytes(), &cfg).await,
             Err(Error::Syntax(_))
         ));
     }
@@ -81,26 +78,24 @@ async fn refuses_unsupported_ontology_members_and_limits_prefix_state() {
     let duplicate = br#"<Ontology xmlns="http://www.w3.org/2002/07/owl#">
       <Prefix name="one" IRI="urn:one:"/><Prefix name="one" IRI="urn:two:"/>
     </Ontology>"#;
-    let sink = async |_| Ok::<_, Infallible>(());
     assert!(matches!(
-        read(unsupported.as_slice(), &cfg, sink).await,
+        read_all(unsupported.as_slice(), &cfg).await,
         Err(Error::Unsupported(_))
     ));
     assert!(matches!(
-        read(prefixes.as_slice(), &cfg, sink).await,
+        read_all(prefixes.as_slice(), &cfg).await,
         Err(Error::PrefixLimit { limit: 1 })
     ));
     assert!(matches!(
-        read(duplicate.as_slice(), &cfg, sink).await,
+        read_all(duplicate.as_slice(), &cfg).await,
         Err(Error::Syntax(_))
     ));
 }
 
 #[tokio::test]
-async fn stalled_sink_stops_reads_and_event_budget_is_independent() {
+async fn a_caller_that_stops_pulling_stops_reads_and_event_budget_is_independent() {
     use std::cell::Cell;
-    use std::future::{Future, pending};
-    use std::pin::{Pin, pin};
+    use std::pin::Pin;
     use std::task::{Context, Poll};
     use tokio::io::{AsyncRead, ReadBuf};
 
@@ -127,31 +122,20 @@ async fn stalled_sink_stops_reads_and_event_budget_is_independent() {
     xml.extend(std::iter::repeat_n(b' ', 16_384));
     xml.extend_from_slice(b"</Ontology>");
     let read_bytes = Cell::new(0);
-    let emitted = Cell::new(0);
     let cfg = config().with_state_limits(limit(64), limit(1));
-    let mut reader = pin!(read(
+    let mut reader = OwlXmlReader::new(
         Measured {
             bytes: &xml,
-            read: &read_bytes
+            read: &read_bytes,
         },
-        &cfg,
-        async |_| {
-            emitted.set(emitted.get() + 1);
-            pending::<Result<(), Infallible>>().await
-        }
-    ));
-    for _ in 0..2 {
-        assert!(
-            reader
-                .as_mut()
-                .poll(&mut Context::from_waker(std::task::Waker::noop()))
-                .is_pending()
-        );
-        assert_eq!(emitted.get(), 1);
-        assert_eq!(read_bytes.get(), 8192);
-    }
+        cfg.clone(),
+    );
+    assert!(reader.next_event().await.unwrap().is_some());
+    assert_eq!(read_bytes.get(), 8192);
+    tokio::task::yield_now().await;
+    assert_eq!(read_bytes.get(), 8192);
     assert!(matches!(
-        read(xml.as_slice(), &cfg, async |_| Ok::<_, Infallible>(())).await,
+        read_all(xml.as_slice(), &cfg).await,
         Err(Error::EventLimit { limit: 64 })
     ));
 }
@@ -163,14 +147,11 @@ async fn permits_abbreviated_iris_with_an_empty_local_part() {
       <Declaration><Class abbreviatedIRI=":"/></Declaration>
     </Ontology>"#;
     let mut result = None;
-    read(source.as_slice(), &config(), async |event| {
+    for event in read_all(source.as_slice(), &config()).await.unwrap() {
         if let OntologyEvent::Axiom(axiom) = event {
             result = Some(axiom);
-        }
-        Ok::<_, Infallible>(())
-    })
-    .await
-    .unwrap();
+        };
+    }
     assert_eq!(
         result,
         Some(Box::new(Axiom::declaration(Entity::class(iri(
@@ -195,11 +176,20 @@ async fn unicode_abbreviations_enforce_distinct_prefix_and_local_boundaries() {
         </Ontology>"#
         );
         assert!(matches!(
-            read(source.as_bytes(), &config(), async |_| Ok::<_, Infallible>(
-                ()
-            ))
-            .await,
+            read_all(source.as_bytes(), &config()).await,
             Err(Error::Syntax(_))
         ));
     }
+}
+
+#[tokio::test]
+async fn a_failed_reader_yields_no_further_events() {
+    let source = br#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><Unknown/></Ontology>"#;
+    let mut reader = OwlXmlReader::new(source.as_slice(), config());
+    assert!(matches!(
+        reader.next_event().await,
+        Ok(Some(OntologyEvent::Ontology(_)))
+    ));
+    assert!(reader.next_event().await.is_err());
+    assert!(matches!(reader.next_event().await, Err(Error::Failed)));
 }

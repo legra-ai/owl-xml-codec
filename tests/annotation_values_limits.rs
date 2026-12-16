@@ -1,12 +1,16 @@
 //! Literal identity, explicit blank-node authority and structural bounds.
+
+mod common;
+
+use common::{read_all, read_available, read_until_error};
 use iri_rfc3987::Iri;
 use owl_structural_model::{
     Annotation, AnnotationValue, Axiom, AxiomAnnotations, BlankNodeId, Entity, OntologyId,
     OwlLiteral,
 };
-use owl_xml_codec::{Config, Error, OntologyEvent, OwlXmlWriter, WriteError, WriteLimits, read};
+use owl_xml_codec::{Config, Error, OntologyEvent, OwlXmlWriter, WriteError, WriteLimits};
 use rdf_structural_model::LanguageTag;
-use std::{convert::Infallible, num::NonZeroUsize};
+use std::num::NonZeroUsize;
 fn iri(s: &str) -> Iri<String> {
     Iri::parse_owned(s.to_owned()).unwrap()
 }
@@ -21,14 +25,8 @@ fn axiom(value: AnnotationValue) -> Axiom {
         Annotation::new(iri("urn:a"), value),
     ]))
 }
-async fn events(xml: &[u8], cfg: &Config) -> Result<Vec<OntologyEvent>, Error<Infallible>> {
-    let mut v = Vec::new();
-    read(xml, cfg, async |e| {
-        v.push(e);
-        Ok(())
-    })
-    .await?;
-    Ok(v)
+async fn events(xml: &[u8], cfg: &Config) -> Result<Vec<OntologyEvent>, Error> {
+    read_all(xml, cfg).await
 }
 async fn encode(a: Axiom) -> Vec<u8> {
     let mut w = OwlXmlWriter::new(
@@ -85,16 +83,13 @@ async fn malformed_annotation_values_fail_without_axiom_emission() {
         let xml = format!(
             "<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\"><Declaration><Annotation><AnnotationProperty IRI=\"urn:a\"/>{value}</Annotation><Class IRI=\"urn:C\"/></Declaration></Ontology>"
         );
-        let mut emitted = 0;
-        let result = read(xml.as_bytes(), &config(), async |e| {
-            if matches!(e, OntologyEvent::Axiom(_)) {
-                emitted += 1;
-            }
-            Ok::<_, Infallible>(())
-        })
-        .await;
+        let (events, result) = read_until_error(xml.as_bytes(), &config()).await;
         assert!(result.is_err(), "{value}");
-        assert_eq!(emitted, 0);
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, OntologyEvent::Axiom(_)))
+        );
     }
 }
 #[tokio::test]
@@ -117,12 +112,7 @@ async fn structure_limits_are_exact_and_fail_before_complete_input() {
     let (mut tx, rx) = tokio::io::duplex(2048);
     use tokio::io::AsyncWriteExt;
     tx.write_all(&xml[..xml.len() - 25]).await.unwrap();
-    let result = read(
-        rx,
-        &config().with_structure_limits(nz(2), nz(5)),
-        async |_| Ok::<_, Infallible>(()),
-    )
-    .await;
+    let (_, result) = read_available(rx, &config().with_structure_limits(nz(2), nz(5))).await;
     assert!(matches!(result, Err(Error::StructureLimit(_))));
     drop(tx);
 }

@@ -1,5 +1,7 @@
+mod common;
+
+use common::read_all;
 use std::{
-    convert::Infallible,
     io,
     num::NonZeroUsize,
     pin::Pin,
@@ -8,7 +10,7 @@ use std::{
 
 use iri_rfc3987::Iri;
 use owl_structural_model::{Axiom, ClassExpression, Entity, EntityKind, OntologyId};
-use owl_xml_codec::{Config, OntologyEvent, OwlXmlWriter, WriteError, WriteLimits, read};
+use owl_xml_codec::{Config, OntologyEvent, OwlXmlWriter, WriteError, WriteLimits};
 use tokio::io::{AsyncReadExt, AsyncWrite, duplex};
 
 fn limit(n: usize) -> NonZeroUsize {
@@ -70,13 +72,7 @@ async fn round_trips_supported_events_and_xml_escaping() {
     assert!(xml.contains("<Import>https://example.org/import?lang=fr&amp;noun=clé</Import>"));
     assert!(xml.contains(r#"<Class IRI="https://example.org/id?name=é&amp;kind=1"/>"#));
     let cfg = Config::new(iri("https://irrelevant.example/other/"), limit(4096));
-    let mut decoded = Vec::new();
-    read(encoded.as_slice(), &cfg, async |event| {
-        decoded.push(event);
-        Ok::<_, Infallible>(())
-    })
-    .await
-    .unwrap();
+    let decoded = read_all(encoded.as_slice(), &cfg).await.unwrap();
     assert_eq!(decoded, events);
 }
 
@@ -265,13 +261,7 @@ async fn resolves_and_round_trips_unicode_prefix_declarations() {
         <Declaration><Class abbreviatedIRI=":_élément"/></Declaration>
     </Ontology>"#;
     let config = Config::new(iri("https://example.org/"), limit(65_536));
-    let mut events = Vec::new();
-    read(source.as_bytes(), &config, async |event| {
-        events.push(event);
-        Ok::<_, Infallible>(())
-    })
-    .await
-    .unwrap();
+    let events = read_all(source.as_bytes(), &config).await.unwrap();
     assert_eq!(
         events,
         [
@@ -292,12 +282,6 @@ async fn resolves_and_round_trips_unicode_prefix_declarations() {
     }
     writer.finish().await.unwrap();
     let text = writer.into_inner();
-    let mut round_trip = Vec::new();
-    read(text.as_slice(), &config, async |event| {
-        round_trip.push(event);
-        Ok::<_, Infallible>(())
-    })
-    .await
-    .unwrap();
+    let round_trip = read_all(text.as_slice(), &config).await.unwrap();
     assert_eq!(round_trip, events);
 }

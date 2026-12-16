@@ -1,5 +1,7 @@
-use owl_xml_codec::{Config, OntologyEvent, OwlXmlWriter, WriteLimits, read};
-use std::convert::Infallible;
+mod common;
+
+use common::read_all;
+use owl_xml_codec::{Config, OntologyEvent, OwlXmlWriter, WriteLimits};
 fn config() -> Config {
     Config::new(iri("urn:base"), n(4096))
 }
@@ -40,13 +42,7 @@ async fn negative_data_assertion_round_trips_escaped_literal() {
     }
     writer.finish().await.unwrap();
     let output = writer.into_inner();
-    let mut decoded = Vec::new();
-    read(output.as_slice(), &config(), async |event| {
-        decoded.push(event);
-        Ok::<_, Infallible>(())
-    })
-    .await
-    .unwrap();
+    let decoded = read_all(output.as_slice(), &config()).await.unwrap();
     assert!(matches!(decoded.first(), Some(OntologyEvent::Ontology(_))));
     assert_eq!(decoded[1..], events);
 }

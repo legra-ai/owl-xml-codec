@@ -1,8 +1,11 @@
-use std::{convert::Infallible, num::NonZeroUsize};
+mod common;
+
+use common::{read_all, read_until_error};
+use std::num::NonZeroUsize;
 
 use iri_rfc3987::Iri;
 use owl_structural_model::{Axiom, ObjectPropertyExpression, OntologyId};
-use owl_xml_codec::{Config, Error, OntologyEvent, OwlXmlWriter, WriteLimits, read};
+use owl_xml_codec::{Config, Error, OntologyEvent, OwlXmlWriter, WriteLimits};
 
 type Builder = fn(ObjectPropertyExpression) -> Axiom;
 
@@ -52,13 +55,7 @@ async fn reads_all_characteristics_with_named_and_inverse_properties() {
             <{tag}><ObjectInverseOf xml:base="inverse/"><ObjectProperty IRI="second"/></ObjectInverseOf></{tag}>
             </Ontology>"#
         );
-        let mut events = Vec::new();
-        read(input.as_bytes(), &config(), async |event| {
-            events.push(event);
-            Ok::<_, Infallible>(())
-        })
-        .await
-        .unwrap();
+        let events = read_all(input.as_bytes(), &config()).await.unwrap();
         assert!(matches!(events[0], OntologyEvent::Ontology(_)));
         assert!(matches!(events[1], OntologyEvent::Prefix { .. }));
         assert_eq!(
@@ -108,13 +105,7 @@ async fn writes_all_characteristics_with_named_and_inverse_properties() {
         assert!(text.contains(&format!(r#"<{tag}><ObjectInverseOf><ObjectProperty IRI="urn:second"/></ObjectInverseOf></{tag}>"#)));
     }
 
-    let mut decoded = Vec::new();
-    read(output.as_slice(), &config(), async |event| {
-        decoded.push(event);
-        Ok::<_, Infallible>(())
-    })
-    .await
-    .unwrap();
+    let decoded = read_all(output.as_slice(), &config()).await.unwrap();
     assert_eq!(decoded, events);
 }
 
@@ -131,12 +122,7 @@ async fn rejects_wrong_element_or_arity_without_emitting_an_axiom() {
         let input = format!(
             r#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><FunctionalObjectProperty>{operand}</FunctionalObjectProperty></Ontology>"#
         );
-        let mut events = Vec::new();
-        let result = read(input.as_bytes(), &config(), async |event| {
-            events.push(event);
-            Ok::<_, Infallible>(())
-        })
-        .await;
+        let (events, result) = read_until_error(input.as_bytes(), &config()).await;
         assert!(
             matches!(result, Err(Error::Syntax(_))),
             "{operand}: {result:?}"

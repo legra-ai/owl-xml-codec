@@ -1,6 +1,9 @@
+mod common;
+
+use common::read_all;
 use iri_rfc3987::Iri;
 use owl_structural_model::{Axiom, Individual, OntologyId};
-use owl_xml_codec::{Config, OntologyEvent as Event, OwlXmlWriter, WriteLimits, read};
+use owl_xml_codec::{Config, OntologyEvent as Event, OwlXmlWriter, WriteLimits};
 use std::num::NonZeroUsize;
 
 #[tokio::test]
@@ -37,14 +40,11 @@ async fn preserves_order_and_repeated_named_individuals() {
         Iri::parse_owned("urn:base".to_owned()).unwrap(),
         NonZeroUsize::new(4096).unwrap(),
     );
-    read(output.as_slice(), &config, async |event| {
+    for event in read_all(output.as_slice(), &config).await.unwrap() {
         if let Event::Axiom(axiom) = event {
             decoded.push(axiom);
-        }
-        Ok::<_, std::convert::Infallible>(())
-    })
-    .await
-    .unwrap();
+        };
+    }
     assert_eq!(decoded.len(), 2);
     for axiom in decoded {
         match *axiom {
@@ -71,10 +71,7 @@ async fn rejects_under_arity_and_excess_operands() {
             Iri::parse_owned("urn:base".to_owned()).unwrap(),
             NonZeroUsize::new(65536).unwrap(),
         );
-        let result = read(input.as_bytes(), &config, async |_| {
-            Ok::<_, std::convert::Infallible>(())
-        })
-        .await;
+        let result = read_all(input.as_bytes(), &config).await;
         if limited {
             assert!(matches!(
                 result,

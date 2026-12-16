@@ -1,10 +1,13 @@
+mod common;
+
+use common::{read_all, read_available};
 use iri_rfc3987::Iri;
 use owl_structural_model::{
     Annotation, AnnotationValue, Axiom, AxiomAnnotations, ClassExpression,
     ObjectPropertyExpression, OntologyId, OwlLiteral,
 };
-use owl_xml_codec::{Config, OntologyEvent, OwlXmlWriter, WriteLimits, read};
-use std::{convert::Infallible, num::NonZeroUsize};
+use owl_xml_codec::{Config, OntologyEvent, OwlXmlWriter, WriteLimits};
+use std::num::NonZeroUsize;
 fn iri(s: &str) -> Iri<String> {
     Iri::parse_owned(s.to_owned()).unwrap()
 }
@@ -28,18 +31,12 @@ fn expected() -> Axiom {
         .with_annotations(AxiomAnnotations::new(vec![nested])),
     ]))
 }
-async fn decoded(xml: &[u8]) -> Result<Vec<OntologyEvent>, owl_xml_codec::Error<Infallible>> {
-    let mut events = Vec::new();
-    read(
+async fn decoded(xml: &[u8]) -> Result<Vec<OntologyEvent>, owl_xml_codec::Error> {
+    read_all(
         xml,
         &Config::new(iri("urn:base"), NonZeroUsize::new(65536).unwrap()),
-        async |e| {
-            events.push(e);
-            Ok(())
-        },
     )
-    .await?;
-    Ok(events)
+    .await
 }
 #[tokio::test]
 async fn reader_preserves_restrictions_and_nested_annotations() {
@@ -175,11 +172,12 @@ async fn boolean_class_list_stops_at_node_budget_before_eof() {
     input.write_all(br#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><SubClassOf><Class IRI="urn:A"/><ObjectUnionOf><Class IRI="urn:B"/><Class IRI="urn:C"/>"#).await.unwrap();
     let config = Config::new(iri("urn:base"), NonZeroUsize::new(4096).unwrap())
         .with_structure_limits(NonZeroUsize::new(8).unwrap(), NonZeroUsize::new(4).unwrap());
-    let result = read(source, &config, async |event| {
-        assert!(!matches!(event, OntologyEvent::Axiom(_)));
-        Ok::<_, Infallible>(())
-    })
-    .await;
+    let (events, result) = read_available(source, &config).await;
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, OntologyEvent::Axiom(_)))
+    );
     assert!(matches!(
         result,
         Err(owl_xml_codec::Error::StructureLimit("axiom nodes"))

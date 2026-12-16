@@ -1,11 +1,14 @@
-use std::{convert::Infallible, num::NonZeroUsize};
+mod common;
+
+use common::{read_all, read_until_error};
+use std::num::NonZeroUsize;
 
 use iri_rfc3987::Iri;
 use owl_structural_model::{
     Annotation, AnnotationSubject, AnnotationValue, Axiom, AxiomAnnotations, BlankNodeId,
     OwlLiteral,
 };
-use owl_xml_codec::{Config, Error, OntologyEvent, OwlXmlWriter, WriteLimits, read};
+use owl_xml_codec::{Config, Error, OntologyEvent, OwlXmlWriter, WriteLimits};
 
 fn iri(value: &str) -> Iri<String> {
     Iri::parse_owned(value.to_owned()).unwrap()
@@ -20,14 +23,7 @@ fn config() -> Config {
 }
 
 async fn decode(source: &[u8]) -> Vec<OntologyEvent> {
-    let mut events = Vec::new();
-    read(source, &config(), async |event| {
-        events.push(event);
-        Ok::<_, Infallible>(())
-    })
-    .await
-    .unwrap();
-    events
+    read_all(source, &config()).await.unwrap()
 }
 
 #[tokio::test]
@@ -95,18 +91,8 @@ async fn invalid_annotation_axioms_do_not_emit_partial_events() {
         r#"<AnnotationPropertyRange><AnnotationProperty IRI="urn:p"/><IRI>urn:r</IRI><IRI>urn:s</IRI></AnnotationPropertyRange>"#,
     ] {
         let xml = format!(r#"<Ontology xmlns="http://www.w3.org/2002/07/owl#">{axiom}</Ontology>"#);
-        let mut events = Vec::new();
-        assert!(
-            matches!(
-                read(xml.as_bytes(), &config(), async |event| {
-                    events.push(event);
-                    Ok::<_, Infallible>(())
-                })
-                .await,
-                Err(Error::Syntax(_))
-            ),
-            "{axiom}"
-        );
+        let (events, result) = read_until_error(xml.as_bytes(), &config()).await;
+        assert!(matches!(result, Err(Error::Syntax(_))), "{axiom}");
         assert!(matches!(events.as_slice(), [OntologyEvent::Ontology(_)]));
     }
 }
