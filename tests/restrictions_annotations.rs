@@ -248,3 +248,67 @@ async fn rejects_invalid_cardinality_and_operand_order() {
         ));
     }
 }
+
+#[tokio::test]
+async fn class_assertions_and_data_domains_share_class_expressions() {
+    use owl_structural_model::Individual;
+    let enumeration = ClassExpression::object_one_of(vec![
+        Individual::named(iri("urn:i")),
+        Individual::named(iri("urn:j")),
+        Individual::named(iri("urn:i")),
+    ])
+    .unwrap();
+    let events = [
+        Axiom::class_assertion(enumeration.clone(), Individual::named(iri("urn:k")))
+            .with_annotations(AxiomAnnotations::new(vec![Annotation::new(
+                iri("urn:annotation"),
+                AnnotationValue::Iri(iri("urn:source")),
+            )])),
+        Axiom::data_property_domain(
+            iri("urn:p"),
+            ClassExpression::object_complement_of(enumeration),
+        ),
+    ]
+    .map(|axiom| OntologyEvent::Axiom(Box::new(axiom)));
+    let mut writer = OwlXmlWriter::new(
+        Vec::new(),
+        WriteLimits {
+            event_bytes: NonZeroUsize::new(4096).unwrap(),
+            prefixes: 0,
+        },
+    );
+    writer
+        .write_event(&OntologyEvent::Ontology(OntologyId::anonymous()))
+        .await
+        .unwrap();
+    for event in &events {
+        writer.write_event(event).await.unwrap();
+    }
+    writer.finish().await.unwrap();
+    assert_eq!(&decoded(&writer.into_inner()).await.unwrap()[1..], &events);
+}
+
+#[tokio::test]
+async fn object_enumeration_rejects_empty_and_preserves_typed_anonymous_refusal() {
+    for (body, anonymous) in [
+        ("<ObjectOneOf/>", false),
+        (
+            r#"<ObjectOneOf><AnonymousIndividual nodeID="b"/></ObjectOneOf>"#,
+            true,
+        ),
+        (r#"<ObjectOneOf><Class IRI="urn:c"/></ObjectOneOf>"#, false),
+    ] {
+        let xml = format!(
+            r#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><ClassAssertion>{body}<NamedIndividual IRI="urn:i"/></ClassAssertion></Ontology>"#
+        );
+        let result = decoded(xml.as_bytes()).await;
+        if anonymous {
+            assert!(matches!(
+                result,
+                Err(owl_xml_codec::Error::Unsupported("anonymous individual"))
+            ));
+        } else {
+            assert!(matches!(result, Err(owl_xml_codec::Error::Syntax(_))));
+        }
+    }
+}
