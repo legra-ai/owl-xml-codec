@@ -22,7 +22,11 @@ async fn data_property_schema_axioms_round_trip() {
             property.clone(),
             DataRange::Datatype(iri("http://www.w3.org/2001/XMLSchema#string")),
         ),
-        Axiom::functional_data_property(property),
+        Axiom::functional_data_property(property.clone()),
+        Axiom::sub_data_property_of(property.clone(), iri("urn:q")),
+        Axiom::equivalent_data_properties(vec![property.clone(), iri("urn:q"), property.clone()])
+            .unwrap(),
+        Axiom::disjoint_data_properties(vec![iri("urn:q"), property]).unwrap(),
     ]
     .map(|axiom| {
         OntologyEvent::Axiom(Box::new(axiom.with_annotations(AxiomAnnotations::new(
@@ -65,6 +69,9 @@ async fn data_property_schema_axioms_round_trip() {
 #[tokio::test]
 async fn refuses_malformed_schema_axiom_operands() {
     for axiom in [
+        r#"<SubDataPropertyOf><DataProperty IRI="urn:p"/><DataProperty IRI="urn:q"/><DataProperty IRI="urn:r"/></SubDataPropertyOf>"#,
+        r#"<EquivalentDataProperties><DataProperty IRI="urn:p"/></EquivalentDataProperties>"#,
+        r#"<DisjointDataProperties><ObjectProperty IRI="urn:p"/><DataProperty IRI="urn:q"/></DisjointDataProperties>"#,
         r#"<DataPropertyDomain><Class IRI="urn:c"/><DataProperty IRI="urn:p"/></DataPropertyDomain>"#,
         r#"<DataPropertyRange><DataProperty IRI="urn:p"/><Class IRI="urn:c"/></DataPropertyRange>"#,
         r#"<FunctionalDataProperty><DataProperty IRI="urn:p"/><DataProperty IRI="urn:q"/></FunctionalDataProperty>"#,
@@ -80,4 +87,19 @@ async fn refuses_malformed_schema_axiom_operands() {
             Err(Error::Syntax(_))
         ));
     }
+}
+
+#[tokio::test]
+async fn data_property_list_stops_at_node_budget_before_eof() {
+    use tokio::io::AsyncWriteExt;
+    let (mut input, source) = tokio::io::duplex(512);
+    input.write_all(br#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><EquivalentDataProperties><DataProperty IRI="urn:p"/><DataProperty IRI="urn:q"/><DataProperty IRI="urn:r"/>"#).await.unwrap();
+    let config =
+        Config::new(iri("urn:base"), limit(4096)).with_structure_limits(limit(8), limit(3));
+    let result = read(source, &config, async |event| {
+        assert!(!matches!(event, OntologyEvent::Axiom(_)));
+        Ok::<_, Infallible>(())
+    })
+    .await;
+    assert!(matches!(result, Err(Error::StructureLimit("axiom nodes"))));
 }
