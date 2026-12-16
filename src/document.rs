@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 use iri_rfc3987::{Iri, IriRef};
 use owl_structural_model::{
     Annotation, AnnotationValue, Axiom, AxiomAnnotations, BlankNodeId, ClassExpression, DataRange,
-    Entity, EntityKind, Individual, ObjectPropertyChain, ObjectPropertyExpression, OntologyId,
-    OwlLiteral, SubObjectPropertyExpression, UnorderedPair,
+    Entity, EntityKind, FacetRestriction, Individual, ObjectPropertyChain,
+    ObjectPropertyExpression, OntologyId, OwlLiteral, SubObjectPropertyExpression, UnorderedPair,
 };
 use quick_xml::XmlVersion;
 use quick_xml::events::BytesStart;
@@ -63,6 +63,8 @@ enum Kind {
     NamedRange(Iri<String>),
     CompoundRange(RangeOperator, Vec<DataRange>),
     DataEnumeration(Vec<OwlLiteral>),
+    DatatypeRestriction(Option<Iri<String>>, Vec<FacetRestriction>),
+    FacetRestriction(Iri<String>, Option<Box<OwlLiteral>>),
     IndividualRelation {
         same: bool,
         members: Vec<Individual>,
@@ -432,11 +434,31 @@ impl<'a> Machine<'a> {
                             Kind::CompoundRange(RangeOperator::Complement, Vec::new())
                         }
                         "DataOneOf" => Kind::DataEnumeration(Vec::new()),
-                        "DatatypeRestriction" => {
-                            return Err(Error::Unsupported("data range production"));
-                        }
+                        "DatatypeRestriction" => Kind::DatatypeRestriction(None, Vec::new()),
                         _ => return Err(Error::Syntax("expected data range operand")),
                     }
+                }
+                Some(Kind::DatatypeRestriction(None, _)) if local.as_ref() == "Datatype" => {
+                    Kind::Entity(Entity::new(
+                        EntityKind::Datatype,
+                        entity_iri(&mut attrs, &base, &self.prefixes)?,
+                    ))
+                }
+                Some(Kind::DatatypeRestriction(Some(_), _))
+                    if local.as_ref() == "FacetRestriction" =>
+                {
+                    Kind::FacetRestriction(resolve(&attrs.required("facet")?, &base)?, None)
+                }
+                Some(Kind::DatatypeRestriction(..)) => {
+                    return Err(Error::Syntax(
+                        "expected datatype followed by facet restrictions",
+                    ));
+                }
+                Some(Kind::FacetRestriction(_, None)) if local.as_ref() == "Literal" => {
+                    literal_frame(&mut attrs, &base)?
+                }
+                Some(Kind::FacetRestriction(..)) => {
+                    return Err(Error::Syntax("expected one facet literal"));
                 }
                 Some(Kind::DataEnumeration(_)) if local.as_ref() == "Literal" => {
                     literal_frame(&mut attrs, &base)?
@@ -696,6 +718,28 @@ impl<'a> Machine<'a> {
                 self.push_range(DataRange::datatype(iri))?;
                 return Ok(None);
             }
+            Kind::DatatypeRestriction(Some(datatype), facets) => {
+                let range = DataRange::datatype_restriction(datatype, facets).map_err(|_| {
+                    Error::Syntax("DatatypeRestriction requires at least one facet restriction")
+                })?;
+                self.push_range(range)?;
+                return Ok(None);
+            }
+            Kind::DatatypeRestriction(None, _) => {
+                return Err(Error::Syntax("DatatypeRestriction requires a datatype"));
+            }
+            Kind::FacetRestriction(facet, Some(value)) => {
+                let Some(Kind::DatatypeRestriction(Some(_), facets)) =
+                    self.frames.last_mut().map(|frame| &mut frame.kind)
+                else {
+                    return Err(Error::Syntax("facet outside datatype restriction"));
+                };
+                facets.push(FacetRestriction::new(facet, *value));
+                return Ok(None);
+            }
+            Kind::FacetRestriction(_, None) => {
+                return Err(Error::Syntax("FacetRestriction requires a literal"));
+            }
             Kind::DataEnumeration(literals) => {
                 let range = DataRange::data_one_of(literals)
                     .map_err(|_| Error::Syntax("DataOneOf requires at least one literal"))?;
@@ -856,25 +900,24 @@ impl<'a> Machine<'a> {
                         AnnotationValue::Literal(literal)
                     }
                 };
-                if let Some(Kind::DataAssertion(_, Some(_), Some(_), slot @ None)) =
-                    self.frames.last_mut().map(|frame| &mut frame.kind)
-                {
-                    let AnnotationValue::Literal(literal) = value else {
-                        return Err(Error::Syntax("expected assertion literal"));
-                    };
-                    *slot = Some(Box::new(literal));
-                    return Ok(None);
+                match self.frames.last_mut().map(|frame| &mut frame.kind) {
+                    Some(
+                        Kind::DataAssertion(_, Some(_), Some(_), slot @ None)
+                        | Kind::FacetRestriction(_, slot @ None),
+                    ) => {
+                        let AnnotationValue::Literal(literal) = value else {
+                            return Err(Error::Syntax("expected literal operand"));
+                        };
+                        *slot = Some(Box::new(literal));
+                    }
+                    Some(Kind::DataEnumeration(literals)) => {
+                        let AnnotationValue::Literal(literal) = value else {
+                            return Err(Error::Syntax("expected DataOneOf literal"));
+                        };
+                        literals.push(literal);
+                    }
+                    _ => self.push_annotation_value(value)?,
                 }
-                if let Some(Kind::DataEnumeration(literals)) =
-                    self.frames.last_mut().map(|frame| &mut frame.kind)
-                {
-                    let AnnotationValue::Literal(literal) = value else {
-                        return Err(Error::Syntax("expected DataOneOf literal"));
-                    };
-                    literals.push(literal);
-                    return Ok(None);
-                }
-                self.push_annotation_value(value)?;
                 return Ok(None);
             }
             Kind::AnnotationValue(value) => {
@@ -925,6 +968,9 @@ impl<'a> Machine<'a> {
                     Some(Kind::RangeAxiom {
                         head: slot @ None, ..
                     }) => *slot = Some(entity.iri().clone()),
+                    Some(Kind::DatatypeRestriction(slot @ None, _)) => {
+                        *slot = Some(entity.iri().clone());
+                    }
                     Some(Kind::DataRelation(_, operands)) => {
                         operands.push(entity.iri().clone());
                     }

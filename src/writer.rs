@@ -324,7 +324,21 @@ impl Encoder {
                 }
                 return self.append("</DataOneOf>");
             }
-            _ => return Err(WriteError::Unsupported("data range production")),
+            DataRange::DatatypeRestriction {
+                datatype,
+                restrictions,
+            } => {
+                self.append("<DatatypeRestriction>")?;
+                self.entity(EntityKind::Datatype, datatype)?;
+                for restriction in restrictions.as_slice() {
+                    self.append("<FacetRestriction")?;
+                    self.iri_attribute("facet", restriction.facet())?;
+                    self.append(">")?;
+                    self.literal(restriction.value())?;
+                    self.append("</FacetRestriction>")?;
+                }
+                return self.append("</DatatypeRestriction>");
+            }
         };
         let tag = range.kind().functional_syntax_production();
         self.append("<")?;
