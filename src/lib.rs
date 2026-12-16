@@ -3,7 +3,7 @@
 use std::num::NonZeroUsize;
 
 use iri_rfc3987::Iri;
-use owl_structural_model::{Axiom, OntologyId};
+use owl_structural_model::{Annotation, Axiom, OntologyId};
 use quick_xml::NsReader;
 use quick_xml::events::Event;
 use tokio::io::{AsyncRead, AsyncReadExt, BufReader};
@@ -93,6 +93,7 @@ pub enum OntologyEvent {
     Ontology(OntologyId),
     Prefix { name: String, iri: Iri<String> },
     Import(Iri<String>),
+    OntologyAnnotation(Box<Annotation>),
     Axiom(Box<Axiom>),
 }
 

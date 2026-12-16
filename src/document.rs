@@ -212,6 +212,7 @@ impl ClassAxiom {
 pub(super) enum Phase {
     Prefix,
     Import,
+    Annotation,
     Axiom,
 }
 
@@ -322,6 +323,13 @@ impl<'a> Machine<'a> {
                             (Phase::Prefix, Kind::Prefix { name, iri })
                         }
                         "Import" => (Phase::Import, Kind::Import(String::new())),
+                        "Annotation" => (
+                            Phase::Annotation,
+                            Kind::Annotation {
+                                property: None,
+                                value: None,
+                            },
+                        ),
                         "Declaration" => (Phase::Axiom, Kind::Declaration(None)),
                         "SameIndividual" | "DifferentIndividuals" => (
                             Phase::Axiom,
@@ -1077,11 +1085,16 @@ impl<'a> Machine<'a> {
                 value: Some(value),
             } => {
                 let annotation = Annotation::new(property, value).with_annotations(annotations);
-                self.frames
+                let parent = self
+                    .frames
                     .last_mut()
-                    .ok_or(Error::Syntax("annotation outside axiom"))?
-                    .annotations
-                    .push(annotation);
+                    .ok_or(Error::Syntax("annotation outside ontology"))?;
+                if matches!(parent.kind, Kind::Root(_)) {
+                    return Ok(Some(OntologyEvent::OntologyAnnotation(Box::new(
+                        annotation,
+                    ))));
+                }
+                parent.annotations.push(annotation);
                 return Ok(None);
             }
             Kind::Annotation { .. } => return Err(Error::Syntax("incomplete annotation")),
