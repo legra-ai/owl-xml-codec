@@ -39,7 +39,10 @@ roll back previously accepted events.
 Ontology annotations are emitted as `OntologyEvent::OntologyAnnotation`
 between imports and axioms. They use the same nested annotation, scope, and
 size limits as axiom annotations. Unlisted productions remain outside the reader slice. Unsupported input produces a
-typed error. Full conformance suite qualification remains open.
+typed error. The [pinned W3C OWL 2 Primer example](tests/w3c/SOURCE.md) round-trips all
+113 axioms after test-only expansion of its two declared XML entities. The
+unadapted DTD-bearing document returns an unsupported error. Full conformance
+suite qualification remains open.
 
 `OwlXmlWriter` writes the same ontology event subset. It emits UTF-8 with the
 OWL namespace, escapes XML values, and writes absolute IRIs. It refuses IRIs
