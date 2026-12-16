@@ -248,3 +248,49 @@ async fn finish_flushes_and_stops_after_flush_failure() {
         b"<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\">\n</Ontology>\n"
     );
 }
+
+#[tokio::test]
+async fn resolves_and_round_trips_unicode_prefix_declarations() {
+    let source = r#"<Ontology xmlns="http://www.w3.org/2002/07/owl#">
+        <Prefix name="é漢" IRI="https://example.org/terms#"/>
+        <Prefix name="" IRI="https://example.org/default#"/>
+        <Declaration><Class abbreviatedIRI="é漢:0É·漢"/></Declaration>
+        <Declaration><Class abbreviatedIRI=":_élément"/></Declaration>
+    </Ontology>"#;
+    let config = Config::new(iri("https://example.org/"), limit(65_536));
+    let mut events = Vec::new();
+    read(source.as_bytes(), &config, async |event| {
+        events.push(event);
+        Ok::<_, Infallible>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        events,
+        [
+            OntologyEvent::Ontology(OntologyId::anonymous()),
+            prefix("é漢", "https://example.org/terms#"),
+            prefix("", "https://example.org/default#"),
+            OntologyEvent::Axiom(Box::new(Axiom::declaration(Entity::class(iri(
+                "https://example.org/terms#0É·漢"
+            ))))),
+            OntologyEvent::Axiom(Box::new(Axiom::declaration(Entity::class(iri(
+                "https://example.org/default#_élément"
+            ))))),
+        ]
+    );
+    let mut writer = OwlXmlWriter::new(Vec::new(), limits(8192, 8));
+    for event in &events {
+        writer.write_event(event).await.unwrap();
+    }
+    writer.finish().await.unwrap();
+    let text = writer.into_inner();
+    let mut round_trip = Vec::new();
+    read(text.as_slice(), &config, async |event| {
+        round_trip.push(event);
+        Ok::<_, Infallible>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(round_trip, events);
+}

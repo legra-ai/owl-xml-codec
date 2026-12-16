@@ -9,7 +9,7 @@ use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use crate::{
     OntologyEvent,
-    document::{OWL, Phase, ascii_prefix, check_text, nc_name},
+    document::{OWL, Phase, check_text, nc_name, prefix_name},
 };
 
 /// Limits on one encoded event and stored prefix declarations.
@@ -97,7 +97,7 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
             }
             (Stage::Members(Phase::Prefix), OntologyEvent::Prefix { name, iri }) => {
                 output.check_size(name.len())?;
-                ascii_prefix::<Infallible>(name).map_err(|_| WriteError::PrefixDeclaration)?;
+                prefix_name::<Infallible>(name).map_err(|_| WriteError::PrefixDeclaration)?;
                 if self.prefixes.contains(name) {
                     return Err(WriteError::PrefixDeclaration);
                 }

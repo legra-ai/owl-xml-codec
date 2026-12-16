@@ -297,7 +297,7 @@ impl<'a> Machine<'a> {
                     let (next, kind) = match local.as_ref() {
                         "Prefix" => {
                             let name = attrs.required("name")?;
-                            ascii_prefix(&name)?;
+                            prefix_name(&name)?;
                             let iri = resolve(&attrs.required("IRI")?, &base)?;
                             (Phase::Prefix, Kind::Prefix { name, iri })
                         }
@@ -1585,7 +1585,7 @@ fn entity_iri<E>(
             let namespace = prefixes
                 .get(prefix)
                 .ok_or(Error::Syntax("undeclared prefix"))?;
-            ascii_local(suffix)?;
+            abbreviated_local(suffix)?;
             Iri::parse_owned(format!("{namespace}{suffix}"))
                 .map_err(|_| Error::Syntax("invalid expanded IRI"))
         }
@@ -1595,36 +1595,25 @@ fn entity_iri<E>(
     }
 }
 
-pub(super) fn ascii_prefix<E>(name: &str) -> Result<(), Error<E>> {
-    if name.is_empty() {
-        return Ok(());
-    }
-    if !name.is_ascii() {
-        return Err(Error::Unsupported("non-ASCII prefix"));
-    }
-    let mut bytes = name.bytes();
-    if !bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
-        || !bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
-        || name.ends_with('.')
+pub(super) fn prefix_name<E>(name: &str) -> Result<(), Error<E>> {
+    let mut chars = name.chars();
+    if let Some(first) = chars.next()
+        && (!nc_name_start(first)
+            || first == '_'
+            || !chars.all(nc_name_char)
+            || name.ends_with('.'))
     {
         return Err(Error::Syntax("invalid prefix name"));
     }
     Ok(())
 }
 
-fn ascii_local<E>(name: &str) -> Result<(), Error<E>> {
-    if name.is_empty() {
-        return Ok(());
-    }
-    if !name.is_ascii() {
-        return Err(Error::Unsupported("non-ASCII abbreviated IRI"));
-    }
-    let mut bytes = name.bytes();
-    if !bytes
-        .next()
-        .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_')
-        || !bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
-        || name.ends_with('.')
+fn abbreviated_local<E>(name: &str) -> Result<(), Error<E>> {
+    let mut chars = name.chars();
+    if let Some(first) = chars.next()
+        && (!(nc_name_start(first) || first.is_ascii_digit())
+            || !chars.all(nc_name_char)
+            || name.ends_with('.'))
     {
         return Err(Error::Syntax("invalid abbreviated IRI local part"));
     }
@@ -1650,10 +1639,18 @@ pub(crate) fn check_text<E>(text: &str) -> Result<(), Error<E>> {
 }
 
 // XML 1.0 Fifth Edition NameStartChar/NameChar, excluding the namespace colon.
+// The OWL/XML PN character productions use the same ranges but different
+// start and end constraints for prefix names and local parts.
+fn nc_name_start(c: char) -> bool {
+    matches!(c, 'A'..='Z' | '_' | 'a'..='z' | '\u{c0}'..='\u{d6}' | '\u{d8}'..='\u{f6}' | '\u{f8}'..='\u{2ff}' | '\u{370}'..='\u{37d}' | '\u{37f}'..='\u{1fff}' | '\u{200c}'..='\u{200d}' | '\u{2070}'..='\u{218f}' | '\u{2c00}'..='\u{2fef}' | '\u{3001}'..='\u{d7ff}' | '\u{f900}'..='\u{fdcf}' | '\u{fdf0}'..='\u{fffd}' | '\u{10000}'..='\u{effff}')
+}
+
+fn nc_name_char(c: char) -> bool {
+    nc_name_start(c)
+        || matches!(c, '-' | '.' | '0'..='9' | '\u{b7}' | '\u{300}'..='\u{36f}' | '\u{203f}'..='\u{2040}')
+}
+
 pub(super) fn nc_name(value: &str) -> bool {
-    fn start(c: char) -> bool {
-        matches!(c, 'A'..='Z' | '_' | 'a'..='z' | '\u{c0}'..='\u{d6}' | '\u{d8}'..='\u{f6}' | '\u{f8}'..='\u{2ff}' | '\u{370}'..='\u{37d}' | '\u{37f}'..='\u{1fff}' | '\u{200c}'..='\u{200d}' | '\u{2070}'..='\u{218f}' | '\u{2c00}'..='\u{2fef}' | '\u{3001}'..='\u{d7ff}' | '\u{f900}'..='\u{fdcf}' | '\u{fdf0}'..='\u{fffd}' | '\u{10000}'..='\u{effff}')
-    }
     let mut chars = value.chars();
-    chars.next().is_some_and(start) && chars.all(|c| start(c) || matches!(c, '-' | '.' | '0'..='9' | '\u{b7}' | '\u{300}'..='\u{36f}' | '\u{203f}'..='\u{2040}'))
+    chars.next().is_some_and(nc_name_start) && chars.all(nc_name_char)
 }

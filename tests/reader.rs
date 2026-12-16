@@ -178,3 +178,28 @@ async fn permits_abbreviated_iris_with_an_empty_local_part() {
         )))))
     );
 }
+
+#[tokio::test]
+async fn unicode_abbreviations_enforce_distinct_prefix_and_local_boundaries() {
+    for (name, value) in [
+        ("_é", "_é:name"),
+        ("é.", "é.:name"),
+        ("é", "é:.name"),
+        ("é", "é:na:me"),
+        ("é", "é:nom."),
+    ] {
+        let source = format!(
+            r#"<Ontology xmlns="http://www.w3.org/2002/07/owl#">
+            <Prefix name="{name}" IRI="urn:namespace:"/>
+            <Declaration><Class abbreviatedIRI="{value}"/></Declaration>
+        </Ontology>"#
+        );
+        assert!(matches!(
+            read(source.as_bytes(), &config(), async |_| Ok::<_, Infallible>(
+                ()
+            ))
+            .await,
+            Err(Error::Syntax(_))
+        ));
+    }
+}
