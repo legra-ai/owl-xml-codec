@@ -496,6 +496,19 @@ impl Encoder {
                 property,
                 range,
             ),
+            Axiom::HasKey {
+                class, properties, ..
+            } => {
+                self.append("<HasKey>")?;
+                self.class_expression(class, 1)?;
+                for property in properties.object_properties() {
+                    self.object_property(property)?;
+                }
+                for property in properties.data_properties() {
+                    self.entity(EntityKind::DataProperty, property)?;
+                }
+                self.append("</HasKey>\n")
+            }
             Axiom::DatatypeDefinition {
                 datatype, range, ..
             } => self.range_axiom("DatatypeDefinition", EntityKind::Datatype, datatype, range),

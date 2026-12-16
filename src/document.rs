@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use iri_rfc3987::{Iri, IriRef};
 use owl_structural_model::{
     Annotation, AnnotationValue, Axiom, AxiomAnnotations, BlankNodeId, Cardinality,
-    ClassExpression, DataRange, Entity, EntityKind, FacetRestriction, Individual,
+    ClassExpression, DataRange, Entity, EntityKind, FacetRestriction, Individual, KeyProperties,
     ObjectPropertyChain, ObjectPropertyExpression, OntologyId, OwlLiteral,
     SubObjectPropertyExpression, UnorderedPair,
 };
@@ -33,6 +33,11 @@ enum Kind {
     Import(String),
     Declaration(Option<Entity>),
     Classes(ClassAxiom, Vec<ClassExpression>),
+    Key {
+        class: Option<ClassExpression>,
+        objects: Vec<ObjectPropertyExpression>,
+        data: Vec<Iri<String>>,
+    },
     NamedClass(Iri<String>),
     BooleanClass(BooleanOperator, Vec<ClassExpression>),
     Restriction {
@@ -252,6 +257,7 @@ impl<'a> Machine<'a> {
                 f.kind,
                 Kind::Declaration(_)
                     | Kind::Classes(..)
+                    | Kind::Key { .. }
                     | Kind::Properties(_)
                     | Kind::IndividualRelation { .. }
                     | Kind::DataAssertion(..)
@@ -347,6 +353,14 @@ impl<'a> Machine<'a> {
                             };
                             (Phase::Axiom, Kind::DataRelation(form, Vec::new()))
                         }
+                        "HasKey" => (
+                            Phase::Axiom,
+                            Kind::Key {
+                                class: None,
+                                objects: Vec::new(),
+                                data: Vec::new(),
+                            },
+                        ),
                         "ClassAssertion" => (Phase::Axiom, Kind::ClassAssertion(None, None)),
                         member => (
                             Phase::Axiom,
@@ -572,6 +586,22 @@ impl<'a> Machine<'a> {
                     }
                     Kind::NamedIndividual(entity_iri(&mut attrs, &base, &self.prefixes)?)
                 }
+                Some(Kind::Key { class: None, .. }) => match local.as_ref() {
+                    "ObjectProperty" | "ObjectInverseOf" | "DataProperty" => {
+                        return Err(Error::Syntax("HasKey starts with a class expression"));
+                    }
+                    tag => class_expression(tag, &mut attrs, &base, &self.prefixes)?,
+                },
+                Some(Kind::Key { data, .. }) => match local.as_ref() {
+                    "DataProperty" => Kind::Entity(Entity::new(
+                        EntityKind::DataProperty,
+                        entity_iri(&mut attrs, &base, &self.prefixes)?,
+                    )),
+                    tag if data.is_empty() => {
+                        property_expression(tag, &mut attrs, &base, &self.prefixes)?
+                    }
+                    _ => return Err(Error::Syntax("expected HasKey data property")),
+                },
                 Some(Kind::Classes(form, operands)) => {
                     form.check_operand_limit(operands.len(), self.config.max_class_operands)?;
                     class_expression(local.as_ref(), &mut attrs, &base, &self.prefixes)?
@@ -717,6 +747,16 @@ impl<'a> Machine<'a> {
             }
             Kind::Declaration(None) => return Err(Error::Syntax("missing declaration operand")),
             Kind::Classes(form, operands) => OntologyEvent::Axiom(Box::new(form.finish(operands)?)),
+            Kind::Key {
+                class,
+                objects,
+                data,
+            } => {
+                let class = class.ok_or(Error::Syntax("missing HasKey class expression"))?;
+                let properties = KeyProperties::try_new(objects, data)
+                    .map_err(|_| Error::Syntax("HasKey requires at least one property"))?;
+                OntologyEvent::Axiom(Box::new(Axiom::has_key(class, properties)))
+            }
             Kind::NamedClass(iri) => {
                 self.push_class(ClassExpression::named(iri))?;
                 return Ok(None);
@@ -1111,6 +1151,7 @@ impl<'a> Machine<'a> {
                         range: None,
                         ..
                     }) => properties.push(entity.iri().clone()),
+                    Some(Kind::Key { data, .. }) => data.push(entity.iri().clone()),
                     Some(Kind::DataRelation(_, operands)) => {
                         operands.push(entity.iri().clone());
                     }
@@ -1154,6 +1195,10 @@ impl<'a> Machine<'a> {
     fn push_property<E>(&mut self, property: ObjectPropertyExpression) -> Result<(), Error<E>> {
         match self.frames.last_mut().map(|frame| &mut frame.kind) {
             Some(Kind::Properties(axiom)) => axiom.push(property),
+            Some(Kind::Key { objects, .. }) => {
+                objects.push(property);
+                Ok(())
+            }
             Some(
                 Kind::ValueRestriction {
                     property: slot @ None,
@@ -1192,7 +1237,10 @@ impl<'a> Machine<'a> {
                     class: slot @ None, ..
                 })
                 | Kind::DataPropertyDomain(Some(_), slot @ None)
-                | Kind::ClassAssertion(slot @ None, None),
+                | Kind::ClassAssertion(slot @ None, None)
+                | Kind::Key {
+                    class: slot @ None, ..
+                },
             ) => *slot = Some(value),
             _ => return Err(Error::Syntax("unexpected class expression")),
         }
