@@ -1,7 +1,7 @@
 use iri_rfc3987::Iri;
 use owl_structural_model::{
-    Annotation, AnnotationValue, Axiom, AxiomAnnotations, ClassExpression, DataRange, OntologyId,
-    OwlLiteral,
+    Annotation, AnnotationValue, Axiom, AxiomAnnotations, ClassExpression, DataRange,
+    FacetRestriction, OntologyId, OwlLiteral,
 };
 use owl_xml_codec::{Config, Error, OntologyEvent, OwlXmlWriter, WriteLimits, read};
 use std::{convert::Infallible, num::NonZeroUsize};
@@ -55,6 +55,33 @@ async fn data_property_schema_axioms_round_trip() {
                 .unwrap(),
             ),
         ),
+        Axiom::datatype_definition(
+            iri("urn:positive"),
+            DataRange::data_complement_of(
+                DataRange::datatype_restriction(
+                    iri("http://www.w3.org/2001/XMLSchema#integer"),
+                    vec![
+                        FacetRestriction::new(
+                            iri("http://www.w3.org/2001/XMLSchema#minInclusive"),
+                            OwlLiteral::typed(
+                                "01",
+                                iri("http://www.w3.org/2001/XMLSchema#integer"),
+                            )
+                            .unwrap(),
+                        ),
+                        FacetRestriction::new(
+                            iri("http://www.w3.org/2001/XMLSchema#maxExclusive"),
+                            OwlLiteral::typed(
+                                "09",
+                                iri("http://www.w3.org/2001/XMLSchema#integer"),
+                            )
+                            .unwrap(),
+                        ),
+                    ],
+                )
+                .unwrap(),
+            ),
+        ),
         Axiom::functional_data_property(property.clone()),
         Axiom::sub_data_property_of(property.clone(), iri("urn:q")),
         Axiom::equivalent_data_properties(vec![property.clone(), iri("urn:q"), property.clone()])
@@ -102,6 +129,11 @@ async fn data_property_schema_axioms_round_trip() {
 #[tokio::test]
 async fn refuses_malformed_schema_axiom_operands() {
     for axiom in [
+        r#"<DataPropertyRange><DataProperty IRI="urn:p"/><DatatypeRestriction><Datatype IRI="urn:d"/></DatatypeRestriction></DataPropertyRange>"#,
+        r#"<DataPropertyRange><DataProperty IRI="urn:p"/><DatatypeRestriction><FacetRestriction facet="urn:f"><Literal>x</Literal></FacetRestriction><Datatype IRI="urn:d"/></DatatypeRestriction></DataPropertyRange>"#,
+        r#"<DataPropertyRange><DataProperty IRI="urn:p"/><DatatypeRestriction><Datatype IRI="urn:d"/><FacetRestriction><Literal>x</Literal></FacetRestriction></DatatypeRestriction></DataPropertyRange>"#,
+        r#"<DataPropertyRange><DataProperty IRI="urn:p"/><DatatypeRestriction><Datatype IRI="urn:d"/><FacetRestriction facet="urn:f"/></DatatypeRestriction></DataPropertyRange>"#,
+        r#"<DataPropertyRange><DataProperty IRI="urn:p"/><DatatypeRestriction><Datatype IRI="urn:d"/><FacetRestriction facet="urn:f"><Literal>x</Literal><Literal>y</Literal></FacetRestriction></DatatypeRestriction></DataPropertyRange>"#,
         r#"<DataPropertyRange><DataProperty IRI="urn:p"/><DataOneOf/></DataPropertyRange>"#,
         r#"<DataPropertyRange><DataProperty IRI="urn:p"/><DataOneOf><Datatype IRI="urn:d"/></DataOneOf></DataPropertyRange>"#,
         r#"<DataPropertyRange><DataProperty IRI="urn:p"/><DataOneOf><Literal datatypeIRI="urn:d" xml:lang="fr">x</Literal></DataOneOf></DataPropertyRange>"#,
@@ -196,6 +228,52 @@ async fn data_enumeration_stops_at_node_budget_before_eof() {
     input.write_all(br#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><DatatypeDefinition><Datatype IRI="urn:d"/><DataOneOf><Literal>x</Literal><Literal>x</Literal>"#).await.unwrap();
     let config =
         Config::new(iri("urn:base"), limit(4096)).with_structure_limits(limit(8), limit(4));
+    let result = read(source, &config, async |event| {
+        assert!(!matches!(event, OntologyEvent::Axiom(_)));
+        Ok::<_, Infallible>(())
+    })
+    .await;
+    assert!(matches!(result, Err(Error::StructureLimit("axiom nodes"))));
+}
+
+#[tokio::test]
+async fn facet_iri_uses_its_scoped_base() {
+    let xml = br##"<Ontology xmlns="http://www.w3.org/2002/07/owl#" xml:base="https://example.org/ontology"><Prefix name="xsd" IRI="http://www.w3.org/2001/XMLSchema#"/><DatatypeDefinition><Datatype IRI="urn:d"/><DatatypeRestriction><Datatype abbreviatedIRI="xsd:integer"/><FacetRestriction xml:base="http://www.w3.org/2001/XMLSchema" facet="#minInclusive"><Literal datatypeIRI="http://www.w3.org/2001/XMLSchema#integer">01</Literal></FacetRestriction></DatatypeRestriction></DatatypeDefinition></Ontology>"##;
+    let integer = iri("http://www.w3.org/2001/XMLSchema#integer");
+    let mut actual = None;
+    read(
+        xml.as_slice(),
+        &Config::new(iri("urn:base"), limit(4096)),
+        async |event| {
+            if let OntologyEvent::Axiom(axiom) = event {
+                actual = Some(*axiom);
+            }
+            Ok::<_, Infallible>(())
+        },
+    )
+    .await
+    .unwrap();
+    let expected = Axiom::datatype_definition(
+        iri("urn:d"),
+        DataRange::datatype_restriction(
+            integer.clone(),
+            vec![FacetRestriction::new(
+                iri("http://www.w3.org/2001/XMLSchema#minInclusive"),
+                OwlLiteral::typed("01", integer).unwrap(),
+            )],
+        )
+        .unwrap(),
+    );
+    assert_eq!(actual, Some(expected));
+}
+
+#[tokio::test]
+async fn facet_literal_stops_at_node_budget_before_eof() {
+    use tokio::io::AsyncWriteExt;
+    let (mut input, source) = tokio::io::duplex(512);
+    input.write_all(br#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><DatatypeDefinition><Datatype IRI="urn:d"/><DatatypeRestriction><Datatype IRI="urn:type"/><FacetRestriction facet="urn:facet"><Literal>x</Literal>"#).await.unwrap();
+    let config =
+        Config::new(iri("urn:base"), limit(4096)).with_structure_limits(limit(8), limit(5));
     let result = read(source, &config, async |event| {
         assert!(!matches!(event, OntologyEvent::Axiom(_)));
         Ok::<_, Infallible>(())
