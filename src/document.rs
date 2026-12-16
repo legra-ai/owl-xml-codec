@@ -9,7 +9,7 @@ use owl_structural_model::{
 };
 use quick_xml::XmlVersion;
 use quick_xml::events::BytesStart;
-use quick_xml::name::{NamespaceResolver, ResolveResult};
+use quick_xml::name::{Namespace, NamespaceResolver, PrefixDeclaration, ResolveResult};
 
 use crate::{Config, Error, OntologyEvent, local_entities::LocalEntities};
 
@@ -237,24 +237,24 @@ impl<'a> Machine<'a> {
 
     pub(crate) fn start<E>(
         &mut self,
-        resolver: &NamespaceResolver,
+        resolver: &mut NamespaceResolver,
         element: &BytesStart<'_>,
         entities: Option<&LocalEntities>,
     ) -> Result<Option<OntologyEvent>, Error<E>> {
+        if self.frames.len() >= self.config.max_depth {
+            return Err(Error::StructureLimit("nesting depth"));
+        }
+        let mut attrs =
+            Attributes::parse(resolver, element, entities, self.config.max_event_bytes)?;
         let (namespace, local) = resolver.resolve_element(element.name());
         if !matches!(namespace, ResolveResult::Bound(value) if value.0 == OWL) {
             return Err(Error::Syntax("expected an OWL namespace element"));
         }
-        let mut attrs =
-            Attributes::parse(resolver, element, entities, self.config.max_event_bytes)?;
         let inherited = self.frames.last().map_or(&self.config.base, |f| &f.base);
         let base = match attrs.remove("xml:base") {
             Some(reference) => resolve(&reference, inherited)?,
             None => inherited.clone(),
         };
-        if self.frames.len() >= self.config.max_depth {
-            return Err(Error::StructureLimit("nesting depth"));
-        }
         if self.frames.len() == 1 {
             self.axiom_nodes = 0;
         }
@@ -1721,23 +1721,49 @@ struct Attributes(BTreeMap<String, String>);
 
 impl Attributes {
     fn parse<E>(
-        resolver: &NamespaceResolver,
+        resolver: &mut NamespaceResolver,
         element: &BytesStart<'_>,
         entities: Option<&LocalEntities>,
         limit: usize,
     ) -> Result<Self, Error<E>> {
-        let mut result = Self::default();
+        // The tokenizer's namespace reader installs raw values. Start an empty
+        // scope and install normalized declarations before resolving any names.
+        resolver
+            .push(&BytesStart::new(""))
+            .map_err(quick_xml::Error::from)?;
+        let mut ordinary = Vec::new();
         let mut expanded = 0usize;
         for attr in element.attributes() {
             let attr = attr.map_err(|_| Error::Syntax("invalid XML attribute"))?;
-            if attr.key.as_namespace_binding().is_some() {
-                check_text(&attr.value)?;
-                if attr.value.contains('&') {
-                    return Err(Error::Unsupported("escaped namespace name"));
+            let value = if let Some(entities) = entities {
+                expanded = expanded.saturating_add(entities.attribute_bytes(attr.value.as_bytes()));
+                if expanded > limit {
+                    return Err(Error::EventLimit { limit });
                 }
-                continue;
+                attr.normalized_value_with(XmlVersion::Explicit1_0, 1, |name| {
+                    quick_xml::escape::resolve_predefined_entity(name)
+                        .or_else(|| entities.get(name))
+                })?
+            } else {
+                attr.normalized_value(XmlVersion::Explicit1_0)?
+            };
+            check_text(&value)?;
+            if let Some(prefix) = attr.key.as_namespace_binding() {
+                if let PrefixDeclaration::Named(name) = prefix
+                    && (!nc_name(name) || value.is_empty())
+                {
+                    return Err(Error::Syntax("invalid prefixed namespace binding"));
+                }
+                resolver
+                    .add(prefix, Namespace(&value))
+                    .map_err(quick_xml::Error::from)?;
+            } else {
+                ordinary.push((attr.key, value));
             }
-            let (namespace, local) = resolver.resolve_attribute(attr.key);
+        }
+        let mut result = Self::default();
+        for (name, value) in ordinary {
+            let (namespace, local) = resolver.resolve_attribute(name);
             let key = match namespace {
                 ResolveResult::Unbound if !local.as_ref().contains(':') => {
                     local.as_ref().to_owned()
@@ -1754,19 +1780,6 @@ impl Attributes {
                 }
                 _ => return Err(Error::Unsupported("namespaced attribute")),
             };
-            let value = if let Some(entities) = entities {
-                expanded = expanded.saturating_add(entities.attribute_bytes(attr.value.as_bytes()));
-                if expanded > limit {
-                    return Err(Error::EventLimit { limit });
-                }
-                attr.normalized_value_with(XmlVersion::Explicit1_0, 1, |name| {
-                    quick_xml::escape::resolve_predefined_entity(name)
-                        .or_else(|| entities.get(name))
-                })?
-            } else {
-                attr.normalized_value(XmlVersion::Explicit1_0)?
-            };
-            check_text(&value)?;
             if result.0.insert(key, value.into_owned()).is_some() {
                 return Err(Error::Syntax("duplicate expanded attribute name"));
             }
