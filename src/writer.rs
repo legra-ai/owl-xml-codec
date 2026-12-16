@@ -2,8 +2,8 @@ use std::{collections::BTreeSet, convert::Infallible, io, num::NonZeroUsize};
 
 use iri_rfc3987::{Iri, IriRef};
 use owl_structural_model::{
-    Annotation, AnnotationValue, Axiom, ClassExpression, DataRange, EntityKind, Individual,
-    ObjectPropertyExpression, SubObjectPropertyExpression,
+    Annotation, AnnotationSubject, AnnotationValue, Axiom, BlankNodeId, ClassExpression, DataRange,
+    EntityKind, Individual, ObjectPropertyExpression, SubObjectPropertyExpression,
 };
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
@@ -496,6 +496,53 @@ impl Encoder {
                 property,
                 range,
             ),
+            Axiom::AnnotationAssertion {
+                property,
+                subject,
+                value,
+                ..
+            } => {
+                self.append("<AnnotationAssertion>")?;
+                self.entity(EntityKind::AnnotationProperty, property)?;
+                match subject {
+                    AnnotationSubject::Iri(iri) => self.annotation_iri(iri)?,
+                    AnnotationSubject::AnonymousIndividual(blank) => {
+                        self.annotation_blank(blank)?
+                    }
+                }
+                self.annotation_value(value)?;
+                self.append("</AnnotationAssertion>\n")
+            }
+            Axiom::SubAnnotationPropertyOf {
+                sub_property,
+                super_property,
+                ..
+            } => {
+                self.append("<SubAnnotationPropertyOf>")?;
+                self.entity(EntityKind::AnnotationProperty, sub_property)?;
+                self.entity(EntityKind::AnnotationProperty, super_property)?;
+                self.append("</SubAnnotationPropertyOf>\n")
+            }
+            Axiom::AnnotationPropertyDomain {
+                property,
+                domain: target,
+                ..
+            }
+            | Axiom::AnnotationPropertyRange {
+                property,
+                range: target,
+                ..
+            } => {
+                let tag = axiom.kind().functional_syntax_production();
+                self.append("<")?;
+                self.append(tag)?;
+                self.append(">")?;
+                self.entity(EntityKind::AnnotationProperty, property)?;
+                self.annotation_iri(target)?;
+                self.append("</")?;
+                self.append(tag)?;
+                self.append(">\n")
+            }
             Axiom::HasKey {
                 class, properties, ..
             } => {
@@ -744,30 +791,42 @@ impl Encoder {
             self.annotation(nested, depth + 1)?;
         }
         self.entity(EntityKind::AnnotationProperty, annotation.property())?;
-        match annotation.value() {
-            AnnotationValue::Iri(v) => {
-                self.append("<IRI>")?;
-                self.iri(v)?;
-                self.append("</IRI>")?;
-            }
-            AnnotationValue::AnonymousIndividual(v) => {
-                self.check_size(v.scope().as_str().len())?;
-                if !nc_name(v.label()) {
-                    return Err(WriteError::Unsupported("nodeID must be an XML NCName"));
-                }
-                if self.blank_scope.as_ref().is_some_and(|s| s != v.scope()) {
-                    return Err(WriteError::Unsupported(
-                        "multiple anonymous individual scopes in one document",
-                    ));
-                }
-                self.blank_scope = Some(v.scope().clone());
-                self.append("<AnonymousIndividual")?;
-                self.attribute("nodeID", v.label())?;
-                self.append("/>")?;
-            }
-            AnnotationValue::Literal(v) => self.literal(v)?,
-        }
+        self.annotation_value(annotation.value())?;
         self.append("</Annotation>")
+    }
+
+    fn annotation_value(&mut self, value: &AnnotationValue) -> Result<(), WriteError> {
+        match value {
+            AnnotationValue::Iri(iri) => self.annotation_iri(iri),
+            AnnotationValue::AnonymousIndividual(blank) => self.annotation_blank(blank),
+            AnnotationValue::Literal(literal) => self.literal(literal),
+        }
+    }
+
+    fn annotation_iri(&mut self, value: &Iri<String>) -> Result<(), WriteError> {
+        self.append("<IRI>")?;
+        self.iri(value)?;
+        self.append("</IRI>")
+    }
+
+    fn annotation_blank(&mut self, value: &BlankNodeId) -> Result<(), WriteError> {
+        self.check_size(value.scope().as_str().len())?;
+        if !nc_name(value.label()) {
+            return Err(WriteError::Unsupported("nodeID must be an XML NCName"));
+        }
+        if self
+            .blank_scope
+            .as_ref()
+            .is_some_and(|scope| scope != value.scope())
+        {
+            return Err(WriteError::Unsupported(
+                "multiple anonymous individual scopes in one document",
+            ));
+        }
+        self.blank_scope = Some(value.scope().clone());
+        self.append("<AnonymousIndividual")?;
+        self.attribute("nodeID", value.label())?;
+        self.append("/>")
     }
 
     fn literal(&mut self, v: &owl_structural_model::OwlLiteral) -> Result<(), WriteError> {

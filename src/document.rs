@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 
 use iri_rfc3987::{Iri, IriRef};
 use owl_structural_model::{
-    Annotation, AnnotationValue, Axiom, AxiomAnnotations, BlankNodeId, Cardinality,
-    ClassExpression, DataRange, Entity, EntityKind, FacetRestriction, Individual, KeyProperties,
-    ObjectPropertyChain, ObjectPropertyExpression, OntologyId, OwlLiteral,
+    Annotation, AnnotationSubject, AnnotationValue, Axiom, AxiomAnnotations, BlankNodeId,
+    Cardinality, ClassExpression, DataRange, Entity, EntityKind, FacetRestriction, Individual,
+    KeyProperties, ObjectPropertyChain, ObjectPropertyExpression, OntologyId, OwlLiteral,
     SubObjectPropertyExpression, UnorderedPair,
 };
 use quick_xml::XmlVersion;
@@ -49,6 +49,12 @@ enum Kind {
         property: Option<Iri<String>>,
         value: Option<AnnotationValue>,
     },
+    AnnotationAssertion {
+        property: Option<Iri<String>>,
+        subject: Option<AnnotationSubject>,
+        value: Option<AnnotationValue>,
+    },
+    AnnotationRelation(AnnotationRelation, [Option<Iri<String>>; 2]),
     ValueRestriction {
         property: Option<ObjectPropertyExpression>,
         individual: Option<Iri<String>>,
@@ -117,6 +123,12 @@ enum BooleanOperator {
     Intersection,
     Union,
     Complement,
+}
+
+enum AnnotationRelation {
+    Sub,
+    Domain,
+    Range,
 }
 
 enum DataRelationAxiom {
@@ -267,6 +279,8 @@ impl<'a> Machine<'a> {
                     | Kind::RangeAxiom { .. }
                     | Kind::DataRelation(..)
                     | Kind::Annotation { .. }
+                    | Kind::AnnotationAssertion { .. }
+                    | Kind::AnnotationRelation(..)
             )
         });
         let kind = if annotation && can_annotate {
@@ -352,6 +366,24 @@ impl<'a> Machine<'a> {
                                 _ => DataRelationAxiom::Disjoint,
                             };
                             (Phase::Axiom, Kind::DataRelation(form, Vec::new()))
+                        }
+                        "AnnotationAssertion" => (
+                            Phase::Axiom,
+                            Kind::AnnotationAssertion {
+                                property: None,
+                                subject: None,
+                                value: None,
+                            },
+                        ),
+                        "SubAnnotationPropertyOf"
+                        | "AnnotationPropertyDomain"
+                        | "AnnotationPropertyRange" => {
+                            let form = match local.as_ref() {
+                                "SubAnnotationPropertyOf" => AnnotationRelation::Sub,
+                                "AnnotationPropertyDomain" => AnnotationRelation::Domain,
+                                _ => AnnotationRelation::Range,
+                            };
+                            (Phase::Axiom, Kind::AnnotationRelation(form, [None, None]))
                         }
                         "HasKey" => (
                             Phase::Axiom,
@@ -638,40 +670,52 @@ impl<'a> Machine<'a> {
                 Some(Kind::Restriction { .. }) => {
                     return Err(Error::Syntax("too many restriction operands"));
                 }
-                Some(Kind::Annotation { property: None, .. })
-                    if local.as_ref() == "AnnotationProperty" =>
-                {
+                Some(
+                    Kind::Annotation { property: None, .. }
+                    | Kind::AnnotationAssertion { property: None, .. }
+                    | Kind::AnnotationRelation(_, [None, None])
+                    | Kind::AnnotationRelation(AnnotationRelation::Sub, [Some(_), None]),
+                ) if local.as_ref() == "AnnotationProperty" => {
                     Kind::AnnotationProperty(entity_iri(&mut attrs, &base, &self.prefixes)?)
                 }
-                Some(Kind::Annotation {
+                Some(Kind::AnnotationRelation(
+                    AnnotationRelation::Domain | AnnotationRelation::Range,
+                    [Some(_), None],
+                )) if matches!(local.as_ref(), "IRI" | "AbbreviatedIRI") => {
+                    annotation_value_frame(local.as_ref(), &mut attrs, &base, None)?
+                }
+                Some(Kind::AnnotationAssertion {
                     property: Some(_),
-                    value: None,
-                }) => match local.as_ref() {
-                    "IRI" => Kind::TextValue(TextKind::Iri, String::new()),
-                    "AbbreviatedIRI" => Kind::TextValue(TextKind::AbbreviatedIri, String::new()),
-                    "Literal" => literal_frame(&mut attrs, &base)?,
-                    "AnonymousIndividual" => {
-                        let scope =
-                            self.config
-                                .blank_node_scope
-                                .clone()
-                                .ok_or(Error::Unsupported(
-                                    "anonymous individual requires caller scope",
-                                ))?;
-                        let label = attrs.required("nodeID")?;
-                        if !nc_name(&label) {
-                            return Err(Error::Syntax("nodeID must be an XML NCName"));
-                        }
-                        let value = BlankNodeId::try_new(scope, label)
-                            .map_err(|_| Error::Syntax("invalid anonymous nodeID"))?;
-                        Kind::AnnotationValue(AnnotationValue::AnonymousIndividual(value))
+                    subject: None,
+                    ..
+                }) if local.as_ref() != "Literal" => annotation_value_frame(
+                    local.as_ref(),
+                    &mut attrs,
+                    &base,
+                    self.config.blank_node_scope.as_ref(),
+                )?,
+                Some(
+                    Kind::Annotation {
+                        property: Some(_),
+                        value: None,
                     }
-                    _ => return Err(Error::Syntax("annotation value required")),
-                },
-                Some(Kind::Annotation { .. }) => {
-                    return Err(Error::Syntax(
-                        "annotation property then exactly one value required",
-                    ));
+                    | Kind::AnnotationAssertion {
+                        property: Some(_),
+                        subject: Some(_),
+                        value: None,
+                    },
+                ) => annotation_value_frame(
+                    local.as_ref(),
+                    &mut attrs,
+                    &base,
+                    self.config.blank_node_scope.as_ref(),
+                )?,
+                Some(
+                    Kind::Annotation { .. }
+                    | Kind::AnnotationAssertion { .. }
+                    | Kind::AnnotationRelation(..),
+                ) => {
+                    return Err(Error::Syntax("invalid annotation operand"));
                 }
                 Some(Kind::Properties(axiom)) => {
                     let tag = local.as_ref();
@@ -1041,15 +1085,40 @@ impl<'a> Machine<'a> {
                 return Ok(None);
             }
             Kind::Annotation { .. } => return Err(Error::Syntax("incomplete annotation")),
-            Kind::AnnotationProperty(property) => {
-                let Some(Kind::Annotation {
-                    property: slot @ None,
-                    ..
-                }) = self.frames.last_mut().map(|f| &mut f.kind)
-                else {
-                    return Err(Error::Syntax("annotation property outside annotation"));
+            Kind::AnnotationAssertion {
+                property: Some(property),
+                subject: Some(subject),
+                value: Some(value),
+            } => OntologyEvent::Axiom(Box::new(Axiom::annotation_assertion(
+                property, subject, value,
+            ))),
+            Kind::AnnotationRelation(form, [Some(first), Some(second)]) => {
+                let axiom = match form {
+                    AnnotationRelation::Sub => Axiom::sub_annotation_property_of(first, second),
+                    AnnotationRelation::Domain => Axiom::annotation_property_domain(first, second),
+                    AnnotationRelation::Range => Axiom::annotation_property_range(first, second),
                 };
-                *slot = Some(property);
+                OntologyEvent::Axiom(Box::new(axiom))
+            }
+            Kind::AnnotationAssertion { .. } | Kind::AnnotationRelation(..) => {
+                return Err(Error::Syntax("incomplete annotation axiom"));
+            }
+            Kind::AnnotationProperty(property) => {
+                match self.frames.last_mut().map(|f| &mut f.kind) {
+                    Some(
+                        Kind::Annotation {
+                            property: slot @ None,
+                            ..
+                        }
+                        | Kind::AnnotationAssertion {
+                            property: slot @ None,
+                            ..
+                        }
+                        | Kind::AnnotationRelation(_, [slot @ None, None])
+                        | Kind::AnnotationRelation(AnnotationRelation::Sub, [Some(_), slot @ None]),
+                    ) => *slot = Some(property),
+                    _ => return Err(Error::Syntax("unexpected annotation property")),
+                }
                 return Ok(None);
             }
             Kind::TextValue(kind, text) => {
@@ -1247,14 +1316,43 @@ impl<'a> Machine<'a> {
         Ok(())
     }
     fn push_annotation_value<E>(&mut self, value: AnnotationValue) -> Result<(), Error<E>> {
-        let Some(Kind::Annotation {
-            property: Some(_),
-            value: slot @ None,
-        }) = self.frames.last_mut().map(|f| &mut f.kind)
-        else {
-            return Err(Error::Syntax("unexpected annotation value"));
-        };
-        *slot = Some(value);
+        match self.frames.last_mut().map(|f| &mut f.kind) {
+            Some(
+                Kind::Annotation {
+                    property: Some(_),
+                    value: slot @ None,
+                }
+                | Kind::AnnotationAssertion {
+                    subject: Some(_),
+                    value: slot @ None,
+                    ..
+                },
+            ) => *slot = Some(value),
+            Some(Kind::AnnotationAssertion {
+                subject: slot @ None,
+                ..
+            }) => {
+                *slot = Some(match value {
+                    AnnotationValue::Iri(iri) => AnnotationSubject::Iri(iri),
+                    AnnotationValue::AnonymousIndividual(blank) => {
+                        AnnotationSubject::AnonymousIndividual(blank)
+                    }
+                    AnnotationValue::Literal(_) => {
+                        return Err(Error::Syntax("invalid annotation subject"));
+                    }
+                });
+            }
+            Some(Kind::AnnotationRelation(
+                AnnotationRelation::Domain | AnnotationRelation::Range,
+                [Some(_), slot @ None],
+            )) => {
+                let AnnotationValue::Iri(iri) = value else {
+                    return Err(Error::Syntax("annotation domain or range requires an IRI"));
+                };
+                *slot = Some(iri);
+            }
+            _ => return Err(Error::Syntax("unexpected annotation value")),
+        }
         Ok(())
     }
     pub(crate) fn in_text(&self) -> bool {
@@ -1554,6 +1652,34 @@ fn data_range_frame<E>(
         "DataOneOf" => Ok(Kind::DataEnumeration(Vec::new())),
         "DatatypeRestriction" => Ok(Kind::DatatypeRestriction(None, Vec::new())),
         _ => Err(Error::Syntax("expected data range operand")),
+    }
+}
+
+fn annotation_value_frame<E>(
+    tag: &str,
+    attrs: &mut Attributes,
+    base: &Iri<String>,
+    blank_node_scope: Option<&Iri<String>>,
+) -> Result<Kind, Error<E>> {
+    match tag {
+        "IRI" => Ok(Kind::TextValue(TextKind::Iri, String::new())),
+        "AbbreviatedIRI" => Ok(Kind::TextValue(TextKind::AbbreviatedIri, String::new())),
+        "Literal" => literal_frame(attrs, base),
+        "AnonymousIndividual" => {
+            let scope = blank_node_scope.ok_or(Error::Unsupported(
+                "anonymous individual requires caller scope",
+            ))?;
+            let label = attrs.required("nodeID")?;
+            if !nc_name(&label) {
+                return Err(Error::Syntax("nodeID must be an XML NCName"));
+            }
+            let value = BlankNodeId::try_new(scope.clone(), label)
+                .map_err(|_| Error::Syntax("invalid anonymous nodeID"))?;
+            Ok(Kind::AnnotationValue(AnnotationValue::AnonymousIndividual(
+                value,
+            )))
+        }
+        _ => Err(Error::Syntax("annotation value required")),
     }
 }
 

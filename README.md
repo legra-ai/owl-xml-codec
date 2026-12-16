@@ -23,7 +23,10 @@ axioms accept a named or inverse property and a named class.
 property, preserving subject and object positions. IRIs follow inherited
 `xml:base`, and abbreviated IRIs expand through that document's declarations.
 Prefix names and abbreviated local parts follow the Unicode OWL/XML grammar.
-Imports are delivered to the caller for resolution.
+Imports are delivered to the caller for resolution. Annotation assertions and
+annotation-property hierarchy, domain, and range axioms preserve their typed
+operands and leading axiom annotations. Anonymous annotation subjects and
+values use the caller-provided document scope.
 
 Input, individual XML events, import text, prefix storage, and n-ary class
 axiom list operands have separate limits. The default class list limit is
@@ -31,7 +34,7 @@ axiom list operands have separate limits. The default class list limit is
 of source read-ahead. Use a transactional sink if a later parse error must
 roll back previously accepted events.
 
-Annotations, general class expressions, and other axiom types remain outside the reader slice. Unsupported input produces a
+Ontology-level annotations and other unlisted productions remain outside the reader slice. Unsupported input produces a
 typed error. Full conformance suite qualification remains open.
 
 `OwlXmlWriter` writes the same ontology event subset. It emits UTF-8 with the
