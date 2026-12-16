@@ -2,9 +2,10 @@ use std::collections::BTreeMap;
 
 use iri_rfc3987::{Iri, IriRef};
 use owl_structural_model::{
-    Annotation, AnnotationValue, Axiom, AxiomAnnotations, BlankNodeId, ClassExpression, DataRange,
-    Entity, EntityKind, FacetRestriction, Individual, ObjectPropertyChain,
-    ObjectPropertyExpression, OntologyId, OwlLiteral, SubObjectPropertyExpression, UnorderedPair,
+    Annotation, AnnotationValue, Axiom, AxiomAnnotations, BlankNodeId, Cardinality,
+    ClassExpression, DataRange, Entity, EntityKind, FacetRestriction, Individual,
+    ObjectPropertyChain, ObjectPropertyExpression, OntologyId, OwlLiteral,
+    SubObjectPropertyExpression, UnorderedPair,
 };
 use quick_xml::XmlVersion;
 use quick_xml::events::BytesStart;
@@ -35,7 +36,7 @@ enum Kind {
     NamedClass(Iri<String>),
     BooleanClass(BooleanOperator, Vec<ClassExpression>),
     Restriction {
-        some: bool,
+        form: ObjectRestriction,
         property: Option<ObjectPropertyExpression>,
         filler: Option<ClassExpression>,
     },
@@ -80,6 +81,14 @@ enum Kind {
     InverseProperty(Option<Iri<String>>),
     NamedProperty(Iri<String>),
     Entity(Entity),
+}
+
+enum ObjectRestriction {
+    Some,
+    All,
+    Min(Cardinality),
+    Max(Cardinality),
+    Exact(Cardinality),
 }
 
 enum BooleanOperator {
@@ -867,15 +876,29 @@ impl<'a> Machine<'a> {
                 ));
             }
             Kind::Restriction {
-                some,
+                form,
                 property: Some(property),
-                filler: Some(filler),
+                filler,
             } => {
-                self.push_class(if some {
-                    ClassExpression::object_some_values_from(property, filler)
-                } else {
-                    ClassExpression::object_all_values_from(property, filler)
-                })?;
+                let expression = match (form, filler) {
+                    (ObjectRestriction::Some, Some(filler)) => {
+                        ClassExpression::object_some_values_from(property, filler)
+                    }
+                    (ObjectRestriction::All, Some(filler)) => {
+                        ClassExpression::object_all_values_from(property, filler)
+                    }
+                    (ObjectRestriction::Min(cardinality), filler) => {
+                        ClassExpression::object_min_cardinality(cardinality, property, filler)
+                    }
+                    (ObjectRestriction::Max(cardinality), filler) => {
+                        ClassExpression::object_max_cardinality(cardinality, property, filler)
+                    }
+                    (ObjectRestriction::Exact(cardinality), filler) => {
+                        ClassExpression::object_exact_cardinality(cardinality, property, filler)
+                    }
+                    _ => return Err(Error::Syntax("restriction requires a class filler")),
+                };
+                self.push_class(expression)?;
                 return Ok(None);
             }
             Kind::Restriction { .. } => {
@@ -1282,13 +1305,45 @@ fn class_expression<E>(
             individual: None,
         }),
         "ObjectHasSelf" => Ok(Kind::SelfRestriction(None)),
-        "ObjectSomeValuesFrom" | "ObjectAllValuesFrom" => Ok(Kind::Restriction {
-            some: tag == "ObjectSomeValuesFrom",
-            property: None,
-            filler: None,
-        }),
+        "ObjectSomeValuesFrom"
+        | "ObjectAllValuesFrom"
+        | "ObjectMinCardinality"
+        | "ObjectMaxCardinality"
+        | "ObjectExactCardinality" => {
+            let form = match tag {
+                "ObjectSomeValuesFrom" => ObjectRestriction::Some,
+                "ObjectAllValuesFrom" => ObjectRestriction::All,
+                tag => {
+                    let raw = attrs.required("cardinality")?;
+                    let cardinality = cardinality_attribute(&raw)?;
+                    match tag {
+                        "ObjectMinCardinality" => ObjectRestriction::Min(cardinality),
+                        "ObjectMaxCardinality" => ObjectRestriction::Max(cardinality),
+                        _ => ObjectRestriction::Exact(cardinality),
+                    }
+                }
+            };
+            Ok(Kind::Restriction {
+                form,
+                property: None,
+                filler: None,
+            })
+        }
         _ => Err(Error::Unsupported("class expression")),
     }
+}
+
+fn cardinality_attribute<E>(raw: &str) -> Result<Cardinality, Error<E>> {
+    // XML Schema whitespace collapse permits surrounding XML whitespace.
+    // Internal whitespace is still outside the integer lexical grammar.
+    let value = raw.trim_matches(xml_space);
+    let digits = value.strip_prefix(['+', '-']).unwrap_or(value);
+    let cardinality = Cardinality::try_new(digits)
+        .map_err(|_| Error::Syntax("invalid nonnegative cardinality"))?;
+    if value.starts_with('-') && cardinality.as_str() != "0" {
+        return Err(Error::Syntax("invalid nonnegative cardinality"));
+    }
+    Ok(cardinality)
 }
 
 fn property_expression<E>(

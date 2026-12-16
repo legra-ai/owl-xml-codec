@@ -185,3 +185,66 @@ async fn boolean_class_list_stops_at_node_budget_before_eof() {
         Err(owl_xml_codec::Error::StructureLimit("axiom nodes"))
     ));
 }
+
+#[tokio::test]
+async fn object_cardinalities_preserve_values_and_default_filler() {
+    use owl_structural_model::Cardinality;
+    let xml = br#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><SubClassOf><ObjectMinCardinality cardinality=" +000184467440737095516160 "><ObjectInverseOf><ObjectProperty IRI="urn:p"/></ObjectInverseOf></ObjectMinCardinality><ObjectMaxCardinality cardinality="-00"><ObjectProperty IRI="urn:q"/><ObjectExactCardinality cardinality="2"><ObjectProperty IRI="urn:r"/><Class IRI="urn:C"/></ObjectExactCardinality></ObjectMaxCardinality></SubClassOf></Ontology>"#;
+    let expected = OntologyEvent::Axiom(Box::new(Axiom::sub_class_of(
+        ClassExpression::object_min_cardinality(
+            Cardinality::try_new("184467440737095516160").unwrap(),
+            ObjectPropertyExpression::inverse_of(iri("urn:p")),
+            None,
+        ),
+        ClassExpression::object_max_cardinality(
+            Cardinality::from(0),
+            ObjectPropertyExpression::named(iri("urn:q")),
+            Some(ClassExpression::object_exact_cardinality(
+                Cardinality::from(2),
+                ObjectPropertyExpression::named(iri("urn:r")),
+                Some(ClassExpression::named(iri("urn:C"))),
+            )),
+        ),
+    )));
+    assert_eq!(decoded(xml).await.unwrap()[1], expected);
+    let mut writer = OwlXmlWriter::new(
+        Vec::new(),
+        WriteLimits {
+            event_bytes: NonZeroUsize::new(4096).unwrap(),
+            prefixes: 0,
+        },
+    );
+    writer
+        .write_event(&OntologyEvent::Ontology(OntologyId::anonymous()))
+        .await
+        .unwrap();
+    writer.write_event(&expected).await.unwrap();
+    writer.finish().await.unwrap();
+    let output = writer.into_inner();
+    assert!(
+        str::from_utf8(&output)
+            .unwrap()
+            .contains("cardinality=\"184467440737095516160\"")
+    );
+    assert_eq!(decoded(&output).await.unwrap()[1], expected);
+}
+
+#[tokio::test]
+async fn rejects_invalid_cardinality_and_operand_order() {
+    for restriction in [
+        r#"<ObjectMinCardinality><ObjectProperty IRI="urn:p"/></ObjectMinCardinality>"#,
+        r#"<ObjectMinCardinality cardinality="-1"><ObjectProperty IRI="urn:p"/></ObjectMinCardinality>"#,
+        r#"<ObjectMinCardinality cardinality="1 2"><ObjectProperty IRI="urn:p"/></ObjectMinCardinality>"#,
+        r#"<ObjectMinCardinality cardinality="1.0"><ObjectProperty IRI="urn:p"/></ObjectMinCardinality>"#,
+        r#"<ObjectMaxCardinality cardinality="2"><Class IRI="urn:C"/><ObjectProperty IRI="urn:p"/></ObjectMaxCardinality>"#,
+        r#"<ObjectExactCardinality cardinality="2"><ObjectProperty IRI="urn:p"/><Class IRI="urn:C"/><Class IRI="urn:D"/></ObjectExactCardinality>"#,
+    ] {
+        let xml = format!(
+            r#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><SubClassOf><Class IRI="urn:A"/>{restriction}</SubClassOf></Ontology>"#
+        );
+        assert!(matches!(
+            decoded(xml.as_bytes()).await,
+            Err(owl_xml_codec::Error::Syntax(_))
+        ));
+    }
+}

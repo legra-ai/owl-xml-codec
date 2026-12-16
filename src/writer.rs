@@ -602,6 +602,32 @@ impl Encoder {
                 self.append(name)?;
                 self.append(">")
             }
+            ClassExpression::ObjectMinCardinality {
+                cardinality,
+                property,
+                filler,
+            }
+            | ClassExpression::ObjectMaxCardinality {
+                cardinality,
+                property,
+                filler,
+            }
+            | ClassExpression::ObjectExactCardinality {
+                cardinality,
+                property,
+                filler,
+            } => {
+                let tag = expression.kind().functional_syntax_production();
+                self.append("<")?;
+                self.append(tag)?;
+                self.attribute("cardinality", cardinality.as_str())?;
+                self.append(">")?;
+                self.object_property(property)?;
+                self.class_expression(filler, depth + 1)?;
+                self.append("</")?;
+                self.append(tag)?;
+                self.append(">")
+            }
             ClassExpression::ObjectHasValue {
                 property,
                 individual: owl_structural_model::Individual::Named(individual),
