@@ -56,7 +56,8 @@ enum Kind {
         Option<Iri<String>>,
         Option<Box<OwlLiteral>>,
     ),
-    DataSchema(DataSchemaAxiom, Option<Iri<String>>, Option<Iri<String>>),
+    DataPropertyDomain(Option<Iri<String>>, Option<ClassExpression>),
+    FunctionalDataProperty(Option<Iri<String>>),
     DataRelation(DataRelationAxiom, Vec<Iri<String>>),
     RangeAxiom {
         head_kind: EntityKind,
@@ -75,7 +76,8 @@ enum Kind {
     AnnotationProperty(Iri<String>),
     AnnotationValue(AnnotationValue),
     TextValue(TextKind, String),
-    ClassAssertion(Option<Iri<String>>, Option<Iri<String>>),
+    ClassAssertion(Option<ClassExpression>, Option<Iri<String>>),
+    ObjectEnumeration(Vec<Individual>),
     Properties(PropertyAxiom),
     PropertyChain(Vec<ObjectPropertyExpression>),
     InverseProperty(Option<Iri<String>>),
@@ -101,11 +103,6 @@ enum DataRelationAxiom {
     Sub,
     Equivalent,
     Disjoint,
-}
-
-enum DataSchemaAxiom {
-    Domain,
-    Functional,
 }
 
 enum TextKind {
@@ -243,7 +240,9 @@ impl<'a> Machine<'a> {
                     | Kind::Properties(_)
                     | Kind::IndividualRelation { .. }
                     | Kind::DataAssertion(..)
-                    | Kind::DataSchema(..)
+                    | Kind::DataPropertyDomain(..)
+                    | Kind::FunctionalDataProperty(..)
+                    | Kind::ClassAssertion(..)
                     | Kind::RangeAxiom { .. }
                     | Kind::DataRelation(..)
                     | Kind::Annotation { .. }
@@ -305,12 +304,11 @@ impl<'a> Machine<'a> {
                                 None,
                             ),
                         ),
-                        "DataPropertyDomain" | "FunctionalDataProperty" => {
-                            let form = match local.as_ref() {
-                                "DataPropertyDomain" => DataSchemaAxiom::Domain,
-                                _ => DataSchemaAxiom::Functional,
-                            };
-                            (Phase::Axiom, Kind::DataSchema(form, None, None))
+                        "DataPropertyDomain" => {
+                            (Phase::Axiom, Kind::DataPropertyDomain(None, None))
+                        }
+                        "FunctionalDataProperty" => {
+                            (Phase::Axiom, Kind::FunctionalDataProperty(None))
                         }
                         "DataPropertyRange" | "DatatypeDefinition" => (
                             Phase::Axiom,
@@ -480,48 +478,42 @@ impl<'a> Machine<'a> {
                 Some(Kind::RangeAxiom { .. }) => {
                     return Err(Error::Syntax("excess range axiom operand"));
                 }
-                Some(Kind::DataSchema(form, property, target)) => {
-                    let entity = match (property, target, form, local.as_ref()) {
-                        (None, None, _, "DataProperty") => EntityKind::DataProperty,
-                        (Some(_), None, DataSchemaAxiom::Domain, "Class") => EntityKind::Class,
-                        (
-                            Some(_),
-                            None,
-                            DataSchemaAxiom::Domain,
-                            "ObjectIntersectionOf"
-                            | "ObjectUnionOf"
-                            | "ObjectComplementOf"
-                            | "ObjectOneOf"
-                            | "ObjectSomeValuesFrom"
-                            | "ObjectAllValuesFrom"
-                            | "ObjectHasValue"
-                            | "ObjectHasSelf"
-                            | "ObjectMinCardinality"
-                            | "ObjectMaxCardinality"
-                            | "ObjectExactCardinality"
-                            | "DataSomeValuesFrom"
-                            | "DataAllValuesFrom"
-                            | "DataHasValue"
-                            | "DataMinCardinality"
-                            | "DataMaxCardinality"
-                            | "DataExactCardinality",
-                        ) => {
-                            return Err(Error::Unsupported("compound data property domain"));
-                        }
-                        _ => return Err(Error::Syntax("invalid data property axiom operand")),
-                    };
+                Some(Kind::DataPropertyDomain(None, None) | Kind::FunctionalDataProperty(None))
+                    if local.as_ref() == "DataProperty" =>
+                {
                     Kind::Entity(Entity::new(
-                        entity,
+                        EntityKind::DataProperty,
                         entity_iri(&mut attrs, &base, &self.prefixes)?,
                     ))
                 }
-                Some(Kind::ClassAssertion(None, None)) if local.as_ref() == "Class" => {
-                    Kind::Entity(Entity::class(entity_iri(
-                        &mut attrs,
-                        &base,
-                        &self.prefixes,
-                    )?))
+                Some(
+                    Kind::DataPropertyDomain(Some(_), None) | Kind::ClassAssertion(None, None),
+                ) => {
+                    if matches!(
+                        local.as_ref(),
+                        "NamedIndividual"
+                            | "AnonymousIndividual"
+                            | "ObjectProperty"
+                            | "DataProperty"
+                            | "Datatype"
+                            | "Literal"
+                    ) {
+                        return Err(Error::Syntax("expected class expression"));
+                    }
+                    class_expression(local.as_ref(), &mut attrs, &base, &self.prefixes)?
                 }
+                Some(Kind::DataPropertyDomain(..) | Kind::FunctionalDataProperty(..)) => {
+                    return Err(Error::Syntax("invalid data property axiom operand"));
+                }
+                Some(Kind::ObjectEnumeration(_)) => match local.as_ref() {
+                    "NamedIndividual" => {
+                        Kind::NamedIndividual(entity_iri(&mut attrs, &base, &self.prefixes)?)
+                    }
+                    "AnonymousIndividual" => {
+                        return Err(Error::Unsupported("anonymous individual"));
+                    }
+                    _ => return Err(Error::Syntax("expected ObjectOneOf individual")),
+                },
                 Some(
                     Kind::ClassAssertion(Some(_), None)
                     | Kind::Properties(PropertyAxiom::Assertion(_, Some(_), [_, None])),
@@ -801,24 +793,24 @@ impl<'a> Machine<'a> {
                 self.push_range(range)?;
                 return Ok(None);
             }
-            Kind::DataSchema(form, property, target) => {
-                let axiom = match (form, property, target) {
-                    (DataSchemaAxiom::Domain, Some(property), Some(class)) => {
-                        Axiom::data_property_domain(property, ClassExpression::named(class))
-                    }
-                    (DataSchemaAxiom::Functional, Some(property), None) => {
-                        Axiom::functional_data_property(property)
-                    }
-                    _ => return Err(Error::Syntax("incomplete data property axiom")),
-                };
-                OntologyEvent::Axiom(Box::new(axiom))
+            Kind::DataPropertyDomain(Some(property), Some(domain)) => {
+                OntologyEvent::Axiom(Box::new(Axiom::data_property_domain(property, domain)))
             }
-            Kind::ClassAssertion(Some(class), Some(individual)) => {
-                OntologyEvent::Axiom(Box::new(Axiom::class_assertion(
-                    ClassExpression::named(class),
-                    Individual::Named(individual),
-                )))
+            Kind::FunctionalDataProperty(Some(property)) => {
+                OntologyEvent::Axiom(Box::new(Axiom::functional_data_property(property)))
             }
+            Kind::DataPropertyDomain(..) | Kind::FunctionalDataProperty(..) => {
+                return Err(Error::Syntax("incomplete data property axiom"));
+            }
+            Kind::ObjectEnumeration(individuals) => {
+                let class = ClassExpression::object_one_of(individuals)
+                    .map_err(|_| Error::Syntax("ObjectOneOf requires at least one individual"))?;
+                self.push_class(class)?;
+                return Ok(None);
+            }
+            Kind::ClassAssertion(Some(class), Some(individual)) => OntologyEvent::Axiom(Box::new(
+                Axiom::class_assertion(class, Individual::Named(individual)),
+            )),
             Kind::ClassAssertion(..) => {
                 return Err(Error::Syntax(
                     "class assertion needs a class and a named individual",
@@ -847,9 +839,9 @@ impl<'a> Machine<'a> {
                     ))) => {
                         *slot = Some(iri);
                     }
-                    Some(Kind::IndividualRelation { members, .. }) => {
-                        members.push(Individual::Named(iri))
-                    }
+                    Some(
+                        Kind::IndividualRelation { members, .. } | Kind::ObjectEnumeration(members),
+                    ) => members.push(Individual::Named(iri)),
                     Some(Kind::DataAssertion(_, Some(_), slot @ None, None)) => *slot = Some(iri),
                     _ => return Err(Error::Syntax("unexpected named individual")),
                 }
@@ -1024,14 +1016,9 @@ impl<'a> Machine<'a> {
                         *slot = Some(entity.iri().clone())
                     }
                     Some(
-                        Kind::DataSchema(_, slot @ None, None)
-                        | Kind::DataSchema(_, Some(_), slot @ None),
-                    ) => {
-                        *slot = Some(entity.iri().clone());
-                    }
-                    Some(Kind::ClassAssertion(slot @ None, None)) => {
-                        *slot = Some(entity.iri().clone())
-                    }
+                        Kind::DataPropertyDomain(slot @ None, None)
+                        | Kind::FunctionalDataProperty(slot @ None),
+                    ) => *slot = Some(entity.iri().clone()),
                     _ => return Err(Error::Syntax("entity outside axiom")),
                 }
                 return Ok(None);
@@ -1092,9 +1079,13 @@ impl<'a> Machine<'a> {
                 filler: slot @ None,
                 ..
             }) => *slot = Some(value),
-            Some(Kind::Properties(PropertyAxiom::ClassRelation {
-                class: slot @ None, ..
-            })) => *slot = Some(value),
+            Some(
+                Kind::Properties(PropertyAxiom::ClassRelation {
+                    class: slot @ None, ..
+                })
+                | Kind::DataPropertyDomain(Some(_), slot @ None)
+                | Kind::ClassAssertion(slot @ None, None),
+            ) => *slot = Some(value),
             _ => return Err(Error::Syntax("unexpected class expression")),
         }
         Ok(())
@@ -1305,6 +1296,7 @@ fn class_expression<E>(
             individual: None,
         }),
         "ObjectHasSelf" => Ok(Kind::SelfRestriction(None)),
+        "ObjectOneOf" => Ok(Kind::ObjectEnumeration(Vec::new())),
         "ObjectSomeValuesFrom"
         | "ObjectAllValuesFrom"
         | "ObjectMinCardinality"

@@ -476,14 +476,13 @@ impl Encoder {
                 self.append(">\n")
             }
             Axiom::DataPropertyDomain {
-                property,
-                domain: ClassExpression::Named(class),
-                ..
-            } => self.data_schema_axiom(
-                "DataPropertyDomain",
-                property,
-                Some((EntityKind::Class, class)),
-            ),
+                property, domain, ..
+            } => {
+                self.append("<DataPropertyDomain>")?;
+                self.entity(EntityKind::DataProperty, property)?;
+                self.class_expression(domain, 1)?;
+                self.append("</DataPropertyDomain>\n")
+            }
             Axiom::DataPropertyRange {
                 property, range, ..
             } => self.range_axiom(
@@ -522,12 +521,12 @@ impl Encoder {
                 self.append(">\n")
             }
             Axiom::ClassAssertion {
-                class: ClassExpression::Named(class),
+                class,
                 individual: Individual::Named(individual),
                 ..
             } => {
                 self.append("<ClassAssertion>")?;
-                self.entity(EntityKind::Class, class)?;
+                self.class_expression(class, 1)?;
                 self.entity(EntityKind::NamedIndividual, individual)?;
                 self.append("</ClassAssertion>\n")
             }
@@ -554,9 +553,7 @@ impl Encoder {
                 self.append(tag)?;
                 self.append(">\n")
             }
-            Axiom::ClassAssertion { .. } => Err(WriteError::Unsupported(
-                "complex class expression or anonymous individual",
-            )),
+            Axiom::ClassAssertion { .. } => Err(WriteError::Unsupported("anonymous individual")),
             Axiom::ObjectPropertyAssertion { .. }
             | Axiom::NegativeObjectPropertyAssertion { .. } => {
                 Err(WriteError::Unsupported("anonymous individual"))
@@ -627,6 +624,16 @@ impl Encoder {
                 self.append("</")?;
                 self.append(tag)?;
                 self.append(">")
+            }
+            ClassExpression::ObjectOneOf(individuals) => {
+                self.append("<ObjectOneOf>")?;
+                for individual in individuals.as_slice() {
+                    let Individual::Named(iri) = individual else {
+                        return Err(WriteError::Unsupported("anonymous individual"));
+                    };
+                    self.entity(EntityKind::NamedIndividual, iri)?;
+                }
+                self.append("</ObjectOneOf>")
             }
             ClassExpression::ObjectHasValue {
                 property,
