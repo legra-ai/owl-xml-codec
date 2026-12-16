@@ -54,6 +54,7 @@ enum Kind {
         Option<Box<OwlLiteral>>,
     ),
     DataSchema(DataSchemaAxiom, Option<Iri<String>>, Option<Iri<String>>),
+    DataRelation(DataRelationAxiom, Vec<Iri<String>>),
     IndividualRelation {
         same: bool,
         members: Vec<Individual>,
@@ -67,6 +68,12 @@ enum Kind {
     InverseProperty(Option<Iri<String>>),
     NamedProperty(Iri<String>),
     Entity(Entity),
+}
+
+enum DataRelationAxiom {
+    Sub,
+    Equivalent,
+    Disjoint,
 }
 
 enum DataSchemaAxiom {
@@ -211,6 +218,7 @@ impl<'a> Machine<'a> {
                     | Kind::IndividualRelation { .. }
                     | Kind::DataAssertion(..)
                     | Kind::DataSchema(..)
+                    | Kind::DataRelation(..)
                     | Kind::Annotation { .. }
             )
         });
@@ -277,6 +285,16 @@ impl<'a> Machine<'a> {
                                 _ => DataSchemaAxiom::Functional,
                             };
                             (Phase::Axiom, Kind::DataSchema(form, None, None))
+                        }
+                        "SubDataPropertyOf"
+                        | "EquivalentDataProperties"
+                        | "DisjointDataProperties" => {
+                            let form = match local.as_ref() {
+                                "SubDataPropertyOf" => DataRelationAxiom::Sub,
+                                "EquivalentDataProperties" => DataRelationAxiom::Equivalent,
+                                _ => DataRelationAxiom::Disjoint,
+                            };
+                            (Phase::Axiom, Kind::DataRelation(form, Vec::new()))
                         }
                         "ClassAssertion" => (Phase::Axiom, Kind::ClassAssertion(None, None)),
                         member => (
@@ -349,6 +367,18 @@ impl<'a> Machine<'a> {
                     return Err(Error::Syntax(
                         "expected data property, named individual, and literal",
                     ));
+                }
+                Some(Kind::DataRelation(form, operands)) => {
+                    if local.as_ref() != "DataProperty" {
+                        return Err(Error::Syntax("expected data property operand"));
+                    }
+                    if matches!(form, DataRelationAxiom::Sub) && operands.len() == 2 {
+                        return Err(Error::Syntax("SubDataPropertyOf requires two operands"));
+                    }
+                    Kind::Entity(Entity::new(
+                        EntityKind::DataProperty,
+                        entity_iri(&mut attrs, &base, &self.prefixes)?,
+                    ))
                 }
                 Some(Kind::DataSchema(form, property, target)) => {
                     let entity = match (property, target, form, local.as_ref()) {
@@ -586,6 +616,25 @@ impl<'a> Machine<'a> {
             Kind::DataAssertion(..) => {
                 return Err(Error::Syntax("incomplete data property assertion"));
             }
+            Kind::DataRelation(form, operands) => {
+                let axiom = match form {
+                    DataRelationAxiom::Sub => {
+                        let [sub, sup]: [_; 2] = operands.try_into().map_err(|_| {
+                            Error::Syntax("SubDataPropertyOf requires two operands")
+                        })?;
+                        Axiom::sub_data_property_of(sub, sup)
+                    }
+                    DataRelationAxiom::Equivalent => Axiom::equivalent_data_properties(operands)
+                        .map_err(|_| {
+                            Error::Syntax("EquivalentDataProperties requires at least two operands")
+                        })?,
+                    DataRelationAxiom::Disjoint => Axiom::disjoint_data_properties(operands)
+                        .map_err(|_| {
+                            Error::Syntax("DisjointDataProperties requires at least two operands")
+                        })?,
+                };
+                OntologyEvent::Axiom(Box::new(axiom))
+            }
             Kind::DataSchema(form, property, target) => {
                 let axiom = match (form, property, target) {
                     (DataSchemaAxiom::Domain, Some(property), Some(class)) => {
@@ -785,6 +834,9 @@ impl<'a> Machine<'a> {
                         property: Some(_),
                         ..
                     }) => *slot = Some(ClassExpression::named(entity.iri().clone())),
+                    Some(Kind::DataRelation(_, operands)) => {
+                        operands.push(entity.iri().clone());
+                    }
                     Some(Kind::DataAssertion(_, slot @ None, None, None)) => {
                         *slot = Some(entity.iri().clone())
                     }

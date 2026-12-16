@@ -391,6 +391,28 @@ impl Encoder {
                 self.append(keyword)?;
                 self.append(">\n")
             }
+            Axiom::SubDataPropertyOf {
+                sub_property,
+                super_property,
+                ..
+            } => self.data_schema_axiom(
+                "SubDataPropertyOf",
+                sub_property,
+                Some((EntityKind::DataProperty, super_property)),
+            ),
+            Axiom::EquivalentDataProperties { properties, .. }
+            | Axiom::DisjointDataProperties { properties, .. } => {
+                let tag = axiom.kind().functional_syntax_production();
+                self.append("<")?;
+                self.append(tag)?;
+                self.append(">")?;
+                for property in properties.as_slice() {
+                    self.entity(EntityKind::DataProperty, property)?;
+                }
+                self.append("</")?;
+                self.append(tag)?;
+                self.append(">\n")
+            }
             Axiom::DataPropertyDomain {
                 property,
                 domain: ClassExpression::Named(class),
