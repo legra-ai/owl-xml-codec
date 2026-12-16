@@ -371,3 +371,76 @@ async fn data_value_restrictions_reject_missing_misordered_and_excess_operands()
         ));
     }
 }
+
+#[tokio::test]
+async fn data_cardinalities_round_trip_defaults_and_nested_ranges() {
+    use owl_structural_model::{Cardinality, DataRange};
+    let input = br#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><SubClassOf><DataMinCardinality cardinality=" +000184467440737095516160 "><DataProperty IRI="urn:p"/></DataMinCardinality><ObjectIntersectionOf><DataMaxCardinality cardinality="-0"><DataProperty IRI="urn:q"/><DataOneOf><Literal datatypeIRI="http://www.w3.org/2001/XMLSchema#integer">01</Literal></DataOneOf></DataMaxCardinality><DataExactCardinality cardinality="2"><DataProperty IRI="urn:r"/><DataComplementOf><Datatype IRI="urn:d"/></DataComplementOf></DataExactCardinality></ObjectIntersectionOf></SubClassOf></Ontology>"#;
+    let expected = OntologyEvent::Axiom(Box::new(Axiom::sub_class_of(
+        ClassExpression::data_min_cardinality(
+            Cardinality::try_new("184467440737095516160").unwrap(),
+            iri("urn:p"),
+            None,
+        ),
+        ClassExpression::object_intersection_of(vec![
+            ClassExpression::data_max_cardinality(
+                Cardinality::from(0),
+                iri("urn:q"),
+                Some(
+                    DataRange::data_one_of(vec![
+                        OwlLiteral::typed("01", iri("http://www.w3.org/2001/XMLSchema#integer"))
+                            .unwrap(),
+                    ])
+                    .unwrap(),
+                ),
+            ),
+            ClassExpression::data_exact_cardinality(
+                Cardinality::from(2),
+                iri("urn:r"),
+                Some(DataRange::data_complement_of(DataRange::datatype(iri(
+                    "urn:d",
+                )))),
+            ),
+        ])
+        .unwrap(),
+    )));
+    assert_eq!(decoded(input).await.unwrap()[1], expected);
+    let mut writer = OwlXmlWriter::new(
+        Vec::new(),
+        WriteLimits {
+            event_bytes: NonZeroUsize::new(4096).unwrap(),
+            prefixes: 0,
+        },
+    );
+    writer
+        .write_event(&OntologyEvent::Ontology(OntologyId::anonymous()))
+        .await
+        .unwrap();
+    writer.write_event(&expected).await.unwrap();
+    writer.finish().await.unwrap();
+    let output = writer.into_inner();
+    assert!(
+        str::from_utf8(&output)
+            .unwrap()
+            .contains(r#"<Datatype IRI="http://www.w3.org/2000/01/rdf-schema#Literal"/>"#)
+    );
+    assert_eq!(decoded(&output).await.unwrap()[1], expected);
+}
+
+#[tokio::test]
+async fn data_cardinalities_reject_missing_properties_and_extra_ranges() {
+    for body in [
+        r#"<DataMinCardinality cardinality="1"><Datatype IRI="urn:d"/></DataMinCardinality>"#,
+        r#"<DataMaxCardinality cardinality="1"><DataProperty IRI="urn:p"/><DataProperty IRI="urn:q"/></DataMaxCardinality>"#,
+        r#"<DataExactCardinality cardinality="1"><DataProperty IRI="urn:p"/><Datatype IRI="urn:d"/><Datatype IRI="urn:e"/></DataExactCardinality>"#,
+        r#"<DataExactCardinality cardinality="-1"><DataProperty IRI="urn:p"/></DataExactCardinality>"#,
+    ] {
+        let input = format!(
+            r#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><SubClassOf><Class IRI="urn:A"/>{body}</SubClassOf></Ontology>"#
+        );
+        assert!(matches!(
+            decoded(input.as_bytes()).await,
+            Err(owl_xml_codec::Error::Syntax(_))
+        ));
+    }
+}

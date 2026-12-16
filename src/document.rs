@@ -50,6 +50,11 @@ enum Kind {
     },
     SelfRestriction(Option<ObjectPropertyExpression>),
     DataValueRestriction(Option<Iri<String>>, Option<Box<OwlLiteral>>),
+    DataCardinality(
+        CardinalityRestriction,
+        Option<Iri<String>>,
+        Option<Box<DataRange>>,
+    ),
     DataRangeRestriction {
         some: bool,
         properties: Vec<Iri<String>>,
@@ -94,6 +99,10 @@ enum Kind {
 enum ObjectRestriction {
     Some,
     All,
+    Cardinality(CardinalityRestriction),
+}
+
+enum CardinalityRestriction {
     Min(Cardinality),
     Max(Cardinality),
     Exact(Cardinality),
@@ -459,6 +468,18 @@ impl<'a> Machine<'a> {
                         "expected data properties followed by one data range",
                     ));
                 }
+                Some(Kind::DataCardinality(_, None, None)) if local.as_ref() == "DataProperty" => {
+                    Kind::Entity(Entity::new(
+                        EntityKind::DataProperty,
+                        entity_iri(&mut attrs, &base, &self.prefixes)?,
+                    ))
+                }
+                Some(Kind::DataCardinality(_, Some(_), None)) => {
+                    data_range_frame(local.as_ref(), &mut attrs, &base, &self.prefixes)?
+                }
+                Some(Kind::DataCardinality(..)) => {
+                    return Err(Error::Syntax("expected data property and optional range"));
+                }
                 Some(Kind::DataValueRestriction(None, None))
                     if local.as_ref() == "DataProperty" =>
                 {
@@ -814,6 +835,25 @@ impl<'a> Machine<'a> {
                 self.push_class(expression)?;
                 return Ok(None);
             }
+            Kind::DataCardinality(form, Some(property), range) => {
+                let range = range.map(|range| *range);
+                let expression = match form {
+                    CardinalityRestriction::Min(n) => {
+                        ClassExpression::data_min_cardinality(n, property, range)
+                    }
+                    CardinalityRestriction::Max(n) => {
+                        ClassExpression::data_max_cardinality(n, property, range)
+                    }
+                    CardinalityRestriction::Exact(n) => {
+                        ClassExpression::data_exact_cardinality(n, property, range)
+                    }
+                };
+                self.push_class(expression)?;
+                return Ok(None);
+            }
+            Kind::DataCardinality(..) => {
+                return Err(Error::Syntax("data cardinality requires a property"));
+            }
             Kind::DataValueRestriction(Some(property), Some(value)) => {
                 self.push_class(ClassExpression::data_has_value(property, *value))?;
                 return Ok(None);
@@ -928,15 +968,18 @@ impl<'a> Machine<'a> {
                     (ObjectRestriction::All, Some(filler)) => {
                         ClassExpression::object_all_values_from(property, filler)
                     }
-                    (ObjectRestriction::Min(cardinality), filler) => {
-                        ClassExpression::object_min_cardinality(cardinality, property, filler)
-                    }
-                    (ObjectRestriction::Max(cardinality), filler) => {
-                        ClassExpression::object_max_cardinality(cardinality, property, filler)
-                    }
-                    (ObjectRestriction::Exact(cardinality), filler) => {
-                        ClassExpression::object_exact_cardinality(cardinality, property, filler)
-                    }
+                    (
+                        ObjectRestriction::Cardinality(CardinalityRestriction::Min(cardinality)),
+                        filler,
+                    ) => ClassExpression::object_min_cardinality(cardinality, property, filler),
+                    (
+                        ObjectRestriction::Cardinality(CardinalityRestriction::Max(cardinality)),
+                        filler,
+                    ) => ClassExpression::object_max_cardinality(cardinality, property, filler),
+                    (
+                        ObjectRestriction::Cardinality(CardinalityRestriction::Exact(cardinality)),
+                        filler,
+                    ) => ClassExpression::object_exact_cardinality(cardinality, property, filler),
                     _ => return Err(Error::Syntax("restriction requires a class filler")),
                 };
                 self.push_class(expression)?;
@@ -1059,9 +1102,10 @@ impl<'a> Machine<'a> {
                     Some(Kind::DatatypeRestriction(slot @ None, _)) => {
                         *slot = Some(entity.iri().clone());
                     }
-                    Some(Kind::DataValueRestriction(slot @ None, None)) => {
-                        *slot = Some(entity.iri().clone())
-                    }
+                    Some(
+                        Kind::DataValueRestriction(slot @ None, None)
+                        | Kind::DataCardinality(_, slot @ None, None),
+                    ) => *slot = Some(entity.iri().clone()),
                     Some(Kind::DataRangeRestriction {
                         properties,
                         range: None,
@@ -1095,9 +1139,12 @@ impl<'a> Machine<'a> {
             Some(Kind::RangeAxiom {
                 range: slot @ None, ..
             }) => *slot = Some(Box::new(range)),
-            Some(Kind::DataRangeRestriction {
-                range: slot @ None, ..
-            }) => *slot = Some(Box::new(range)),
+            Some(
+                Kind::DataRangeRestriction {
+                    range: slot @ None, ..
+                }
+                | Kind::DataCardinality(_, Some(_), slot @ None),
+            ) => *slot = Some(Box::new(range)),
             Some(Kind::CompoundRange(_, operands)) => operands.push(range),
             _ => return Err(Error::Syntax("data range outside range expression")),
         }
@@ -1364,29 +1411,41 @@ fn class_expression<E>(
         }),
         "ObjectHasSelf" => Ok(Kind::SelfRestriction(None)),
         "ObjectOneOf" => Ok(Kind::ObjectEnumeration(Vec::new())),
-        "ObjectSomeValuesFrom"
-        | "ObjectAllValuesFrom"
-        | "ObjectMinCardinality"
+        "ObjectSomeValuesFrom" | "ObjectAllValuesFrom" => Ok(Kind::Restriction {
+            form: if tag == "ObjectSomeValuesFrom" {
+                ObjectRestriction::Some
+            } else {
+                ObjectRestriction::All
+            },
+            property: None,
+            filler: None,
+        }),
+        "ObjectMinCardinality"
         | "ObjectMaxCardinality"
-        | "ObjectExactCardinality" => {
+        | "ObjectExactCardinality"
+        | "DataMinCardinality"
+        | "DataMaxCardinality"
+        | "DataExactCardinality" => {
+            let raw = attrs.required("cardinality")?;
+            let cardinality = cardinality_attribute(&raw)?;
             let form = match tag {
-                "ObjectSomeValuesFrom" => ObjectRestriction::Some,
-                "ObjectAllValuesFrom" => ObjectRestriction::All,
-                tag => {
-                    let raw = attrs.required("cardinality")?;
-                    let cardinality = cardinality_attribute(&raw)?;
-                    match tag {
-                        "ObjectMinCardinality" => ObjectRestriction::Min(cardinality),
-                        "ObjectMaxCardinality" => ObjectRestriction::Max(cardinality),
-                        _ => ObjectRestriction::Exact(cardinality),
-                    }
+                "ObjectMinCardinality" | "DataMinCardinality" => {
+                    CardinalityRestriction::Min(cardinality)
                 }
+                "ObjectMaxCardinality" | "DataMaxCardinality" => {
+                    CardinalityRestriction::Max(cardinality)
+                }
+                _ => CardinalityRestriction::Exact(cardinality),
             };
-            Ok(Kind::Restriction {
-                form,
-                property: None,
-                filler: None,
-            })
+            if tag.starts_with("Data") {
+                Ok(Kind::DataCardinality(form, None, None))
+            } else {
+                Ok(Kind::Restriction {
+                    form: ObjectRestriction::Cardinality(form),
+                    property: None,
+                    filler: None,
+                })
+            }
         }
         _ => Err(Error::Unsupported("class expression")),
     }

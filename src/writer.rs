@@ -649,6 +649,32 @@ impl Encoder {
                 self.append(tag)?;
                 self.append(">")
             }
+            ClassExpression::DataMinCardinality {
+                cardinality,
+                property,
+                range,
+            }
+            | ClassExpression::DataMaxCardinality {
+                cardinality,
+                property,
+                range,
+            }
+            | ClassExpression::DataExactCardinality {
+                cardinality,
+                property,
+                range,
+            } => {
+                let tag = expression.kind().functional_syntax_production();
+                self.append("<")?;
+                self.append(tag)?;
+                self.attribute("cardinality", cardinality.as_str())?;
+                self.append(">")?;
+                self.entity(EntityKind::DataProperty, property)?;
+                self.data_range(range, depth + 1)?;
+                self.append("</")?;
+                self.append(tag)?;
+                self.append(">")
+            }
             ClassExpression::DataHasValue { property, value } => {
                 self.append("<DataHasValue>")?;
                 self.entity(EntityKind::DataProperty, property)?;
