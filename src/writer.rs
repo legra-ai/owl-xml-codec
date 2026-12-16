@@ -417,6 +417,11 @@ impl Encoder {
             Axiom::InverseObjectProperties { properties, .. } => {
                 self.property_axiom("InverseObjectProperties", properties.as_slice())
             }
+            Axiom::EquivalentObjectProperties { properties, .. }
+            | Axiom::DisjointObjectProperties { properties, .. } => self.property_axiom(
+                axiom.kind().functional_syntax_production(),
+                properties.as_slice(),
+            ),
             Axiom::ObjectPropertyDomain {
                 property,
                 domain: class,

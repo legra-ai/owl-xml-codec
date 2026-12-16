@@ -8,7 +8,9 @@ and named-class `SubClassOf`, `EquivalentClasses`, `DisjointClasses`, and
 `DisjointUnion` axioms through an awaited sink. The seven unary
 object-property characteristic axioms accept named properties and
 `ObjectInverseOf` expressions. `SubObjectPropertyOf` and
-`InverseObjectProperties` support those same operands. `SubObjectPropertyOf` also accepts ordered
+`InverseObjectProperties` support those same operands. The equivalent and
+disjoint object-property axioms preserve operand order and repetitions
+within the existing axiom-node limit. `SubObjectPropertyOf` also accepts ordered
 `ObjectPropertyChain` operands with named or inverse members. Reading a chain
 defaults to at most 1024 members, configurable with
 `with_property_chain_limit`. The two object property domain and range

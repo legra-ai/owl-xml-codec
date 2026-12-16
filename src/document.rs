@@ -1266,6 +1266,10 @@ enum PropertyAxiom {
     },
     Characteristic(PropertyAxiomBuilder, Option<ObjectPropertyExpression>),
     InversePair([Option<ObjectPropertyExpression>; 2]),
+    Relation {
+        equivalent: bool,
+        operands: Vec<ObjectPropertyExpression>,
+    },
     Subproperty(
         Option<SubObjectPropertyExpression>,
         Option<ObjectPropertyExpression>,
@@ -1302,6 +1306,12 @@ impl PropertyAxiom {
             "InverseObjectProperties" => {
                 return Some(Kind::Properties(Self::InversePair([None, None])));
             }
+            "EquivalentObjectProperties" | "DisjointObjectProperties" => {
+                return Some(Kind::Properties(Self::Relation {
+                    equivalent: tag == "EquivalentObjectProperties",
+                    operands: Vec::new(),
+                }));
+            }
             _ => return None,
         };
         Some(Kind::Properties(Self::Characteristic(build, None)))
@@ -1313,6 +1323,7 @@ impl PropertyAxiom {
             Self::Characteristic(_, slot) => slot.is_none(),
             Self::ClassRelation { property, .. } => property.is_none(),
             Self::InversePair([_, last]) | Self::Subproperty(_, last) => last.is_none(),
+            Self::Relation { .. } => true,
         }
     }
 
@@ -1331,6 +1342,7 @@ impl PropertyAxiom {
             Self::Subproperty(slot @ None, None) => {
                 *slot = Some(SubObjectPropertyExpression::Property(property));
             }
+            Self::Relation { operands, .. } => operands.push(property),
             _ => return Err(Error::Syntax("too many object property operands")),
         }
         Ok(())
@@ -1380,6 +1392,19 @@ impl PropertyAxiom {
                 properties: UnorderedPair::new(first, second),
                 annotations: AxiomAnnotations::empty(),
             }),
+            Self::Relation {
+                equivalent,
+                operands,
+            } => {
+                let result = if equivalent {
+                    Axiom::equivalent_object_properties(operands)
+                } else {
+                    Axiom::disjoint_object_properties(operands)
+                };
+                result.map_err(|_| {
+                    Error::Syntax("object property relation requires at least two operands")
+                })
+            }
             _ => Err(Error::Syntax("missing object property operand")),
         }
     }
