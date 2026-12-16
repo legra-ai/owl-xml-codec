@@ -312,3 +312,62 @@ async fn object_enumeration_rejects_empty_and_preserves_typed_anonymous_refusal(
         }
     }
 }
+
+#[tokio::test]
+async fn data_value_restrictions_share_literal_and_range_round_trip() {
+    use owl_structural_model::DataRange;
+    let range = DataRange::data_complement_of(
+        DataRange::data_one_of(vec![OwlLiteral::string("<&\r")]).unwrap(),
+    );
+    let p = iri("urn:p");
+    let axiom = Axiom::sub_class_of(
+        ClassExpression::data_some_values_from(vec![p.clone(), iri("urn:q"), p.clone()], range)
+            .unwrap(),
+        ClassExpression::object_intersection_of(vec![
+            ClassExpression::data_all_values_from(
+                vec![p.clone()],
+                DataRange::datatype(iri("http://www.w3.org/2001/XMLSchema#integer")),
+            )
+            .unwrap(),
+            ClassExpression::data_has_value(
+                p,
+                OwlLiteral::typed("01", iri("http://www.w3.org/2001/XMLSchema#integer")).unwrap(),
+            ),
+        ])
+        .unwrap(),
+    );
+    let event = OntologyEvent::Axiom(Box::new(axiom));
+    let mut writer = OwlXmlWriter::new(
+        Vec::new(),
+        WriteLimits {
+            event_bytes: NonZeroUsize::new(4096).unwrap(),
+            prefixes: 0,
+        },
+    );
+    writer
+        .write_event(&OntologyEvent::Ontology(OntologyId::anonymous()))
+        .await
+        .unwrap();
+    writer.write_event(&event).await.unwrap();
+    writer.finish().await.unwrap();
+    assert_eq!(decoded(&writer.into_inner()).await.unwrap()[1], event);
+}
+
+#[tokio::test]
+async fn data_value_restrictions_reject_missing_misordered_and_excess_operands() {
+    for body in [
+        r#"<DataSomeValuesFrom><Datatype IRI="urn:d"/><DataProperty IRI="urn:p"/></DataSomeValuesFrom>"#,
+        r#"<DataAllValuesFrom><DataProperty IRI="urn:p"/></DataAllValuesFrom>"#,
+        r#"<DataAllValuesFrom><DataProperty IRI="urn:p"/><Datatype IRI="urn:d"/><DataProperty IRI="urn:q"/></DataAllValuesFrom>"#,
+        r#"<DataHasValue><DataProperty IRI="urn:p"/><DataProperty IRI="urn:q"/><Literal>x</Literal></DataHasValue>"#,
+        r#"<DataHasValue><DataProperty IRI="urn:p"/><Literal>x</Literal><Literal>y</Literal></DataHasValue>"#,
+    ] {
+        let xml = format!(
+            r#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><SubClassOf><Class IRI="urn:A"/>{body}</SubClassOf></Ontology>"#
+        );
+        assert!(matches!(
+            decoded(xml.as_bytes()).await,
+            Err(owl_xml_codec::Error::Syntax(_))
+        ));
+    }
+}

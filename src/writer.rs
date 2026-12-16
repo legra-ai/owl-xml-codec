@@ -635,6 +635,26 @@ impl Encoder {
                 }
                 self.append("</ObjectOneOf>")
             }
+            ClassExpression::DataSomeValuesFrom { properties, range }
+            | ClassExpression::DataAllValuesFrom { properties, range } => {
+                let tag = expression.kind().functional_syntax_production();
+                self.append("<")?;
+                self.append(tag)?;
+                self.append(">")?;
+                for property in properties.as_slice() {
+                    self.entity(EntityKind::DataProperty, property)?;
+                }
+                self.data_range(range, depth + 1)?;
+                self.append("</")?;
+                self.append(tag)?;
+                self.append(">")
+            }
+            ClassExpression::DataHasValue { property, value } => {
+                self.append("<DataHasValue>")?;
+                self.entity(EntityKind::DataProperty, property)?;
+                self.literal(value)?;
+                self.append("</DataHasValue>")
+            }
             ClassExpression::ObjectHasValue {
                 property,
                 individual: owl_structural_model::Individual::Named(individual),

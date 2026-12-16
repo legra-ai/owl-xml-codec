@@ -138,9 +138,10 @@ async fn refuses_unsupported_complex_axioms_without_advancing_document_order() {
         .unwrap();
     let complex = Axiom::sub_class_of(
         ClassExpression::named(iri("urn:C")),
-        ClassExpression::data_has_value(
+        ClassExpression::data_min_cardinality(
+            owl_structural_model::Cardinality::from(1),
             iri("urn:p"),
-            owl_structural_model::OwlLiteral::string("x"),
+            None,
         ),
     );
     for axiom in [complex] {

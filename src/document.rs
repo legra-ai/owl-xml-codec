@@ -49,6 +49,12 @@ enum Kind {
         individual: Option<Iri<String>>,
     },
     SelfRestriction(Option<ObjectPropertyExpression>),
+    DataValueRestriction(Option<Iri<String>>, Option<Box<OwlLiteral>>),
+    DataRangeRestriction {
+        some: bool,
+        properties: Vec<Iri<String>>,
+        range: Option<Box<DataRange>>,
+    },
     NamedIndividual(Iri<String>),
     DataAssertion(
         bool,
@@ -431,21 +437,43 @@ impl<'a> Machine<'a> {
                     {
                         return Err(Error::Syntax("DataComplementOf requires one operand"));
                     }
-                    match local.as_ref() {
-                        "Datatype" => {
-                            Kind::NamedRange(entity_iri(&mut attrs, &base, &self.prefixes)?)
-                        }
-                        "DataIntersectionOf" => {
-                            Kind::CompoundRange(BooleanOperator::Intersection, Vec::new())
-                        }
-                        "DataUnionOf" => Kind::CompoundRange(BooleanOperator::Union, Vec::new()),
-                        "DataComplementOf" => {
-                            Kind::CompoundRange(BooleanOperator::Complement, Vec::new())
-                        }
-                        "DataOneOf" => Kind::DataEnumeration(Vec::new()),
-                        "DatatypeRestriction" => Kind::DatatypeRestriction(None, Vec::new()),
-                        _ => return Err(Error::Syntax("expected data range operand")),
-                    }
+                    data_range_frame(local.as_ref(), &mut attrs, &base, &self.prefixes)?
+                }
+                Some(Kind::DataRangeRestriction { range: None, .. })
+                    if local.as_ref() == "DataProperty" =>
+                {
+                    Kind::Entity(Entity::new(
+                        EntityKind::DataProperty,
+                        entity_iri(&mut attrs, &base, &self.prefixes)?,
+                    ))
+                }
+                Some(Kind::DataRangeRestriction {
+                    properties,
+                    range: None,
+                    ..
+                }) if !properties.is_empty() => {
+                    data_range_frame(local.as_ref(), &mut attrs, &base, &self.prefixes)?
+                }
+                Some(Kind::DataRangeRestriction { .. }) => {
+                    return Err(Error::Syntax(
+                        "expected data properties followed by one data range",
+                    ));
+                }
+                Some(Kind::DataValueRestriction(None, None))
+                    if local.as_ref() == "DataProperty" =>
+                {
+                    Kind::Entity(Entity::new(
+                        EntityKind::DataProperty,
+                        entity_iri(&mut attrs, &base, &self.prefixes)?,
+                    ))
+                }
+                Some(Kind::DataValueRestriction(Some(_), None)) if local.as_ref() == "Literal" => {
+                    literal_frame(&mut attrs, &base)?
+                }
+                Some(Kind::DataValueRestriction(..)) => {
+                    return Err(Error::Syntax(
+                        "expected data property followed by one literal",
+                    ));
                 }
                 Some(Kind::DatatypeRestriction(None, _)) if local.as_ref() == "Datatype" => {
                     Kind::Entity(Entity::new(
@@ -772,6 +800,27 @@ impl<'a> Machine<'a> {
             Kind::FacetRestriction(_, None) => {
                 return Err(Error::Syntax("FacetRestriction requires a literal"));
             }
+            Kind::DataRangeRestriction {
+                some,
+                properties,
+                range: Some(range),
+            } => {
+                let expression = if some {
+                    ClassExpression::data_some_values_from(properties, *range)
+                } else {
+                    ClassExpression::data_all_values_from(properties, *range)
+                }
+                .map_err(|_| Error::Syntax("data restriction requires at least one property"))?;
+                self.push_class(expression)?;
+                return Ok(None);
+            }
+            Kind::DataValueRestriction(Some(property), Some(value)) => {
+                self.push_class(ClassExpression::data_has_value(property, *value))?;
+                return Ok(None);
+            }
+            Kind::DataRangeRestriction { .. } | Kind::DataValueRestriction(..) => {
+                return Err(Error::Syntax("incomplete data restriction"));
+            }
             Kind::DataEnumeration(literals) => {
                 let range = DataRange::data_one_of(literals)
                     .map_err(|_| Error::Syntax("DataOneOf requires at least one literal"))?;
@@ -949,7 +998,8 @@ impl<'a> Machine<'a> {
                 match self.frames.last_mut().map(|frame| &mut frame.kind) {
                     Some(
                         Kind::DataAssertion(_, Some(_), Some(_), slot @ None)
-                        | Kind::FacetRestriction(_, slot @ None),
+                        | Kind::FacetRestriction(_, slot @ None)
+                        | Kind::DataValueRestriction(Some(_), slot @ None),
                     ) => {
                         let AnnotationValue::Literal(literal) = value else {
                             return Err(Error::Syntax("expected literal operand"));
@@ -1009,6 +1059,14 @@ impl<'a> Machine<'a> {
                     Some(Kind::DatatypeRestriction(slot @ None, _)) => {
                         *slot = Some(entity.iri().clone());
                     }
+                    Some(Kind::DataValueRestriction(slot @ None, None)) => {
+                        *slot = Some(entity.iri().clone())
+                    }
+                    Some(Kind::DataRangeRestriction {
+                        properties,
+                        range: None,
+                        ..
+                    }) => properties.push(entity.iri().clone()),
                     Some(Kind::DataRelation(_, operands)) => {
                         operands.push(entity.iri().clone());
                     }
@@ -1035,6 +1093,9 @@ impl<'a> Machine<'a> {
     fn push_range<E>(&mut self, range: DataRange) -> Result<(), Error<E>> {
         match self.frames.last_mut().map(|frame| &mut frame.kind) {
             Some(Kind::RangeAxiom {
+                range: slot @ None, ..
+            }) => *slot = Some(Box::new(range)),
+            Some(Kind::DataRangeRestriction {
                 range: slot @ None, ..
             }) => *slot = Some(Box::new(range)),
             Some(Kind::CompoundRange(_, operands)) => operands.push(range),
@@ -1295,6 +1356,12 @@ fn class_expression<E>(
             property: None,
             individual: None,
         }),
+        "DataHasValue" => Ok(Kind::DataValueRestriction(None, None)),
+        "DataSomeValuesFrom" | "DataAllValuesFrom" => Ok(Kind::DataRangeRestriction {
+            some: tag == "DataSomeValuesFrom",
+            properties: Vec::new(),
+            range: None,
+        }),
         "ObjectHasSelf" => Ok(Kind::SelfRestriction(None)),
         "ObjectOneOf" => Ok(Kind::ObjectEnumeration(Vec::new())),
         "ObjectSomeValuesFrom"
@@ -1336,6 +1403,26 @@ fn cardinality_attribute<E>(raw: &str) -> Result<Cardinality, Error<E>> {
         return Err(Error::Syntax("invalid nonnegative cardinality"));
     }
     Ok(cardinality)
+}
+
+fn data_range_frame<E>(
+    tag: &str,
+    attrs: &mut Attributes,
+    base: &Iri<String>,
+    prefixes: &BTreeMap<String, Iri<String>>,
+) -> Result<Kind, Error<E>> {
+    match tag {
+        "Datatype" => Ok(Kind::NamedRange(entity_iri(attrs, base, prefixes)?)),
+        "DataIntersectionOf" => Ok(Kind::CompoundRange(
+            BooleanOperator::Intersection,
+            Vec::new(),
+        )),
+        "DataUnionOf" => Ok(Kind::CompoundRange(BooleanOperator::Union, Vec::new())),
+        "DataComplementOf" => Ok(Kind::CompoundRange(BooleanOperator::Complement, Vec::new())),
+        "DataOneOf" => Ok(Kind::DataEnumeration(Vec::new())),
+        "DatatypeRestriction" => Ok(Kind::DatatypeRestriction(None, Vec::new())),
+        _ => Err(Error::Syntax("expected data range operand")),
+    }
 }
 
 fn property_expression<E>(
