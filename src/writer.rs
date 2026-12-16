@@ -290,6 +290,47 @@ impl Encoder {
         Ok(())
     }
 
+    fn range_axiom(
+        &mut self,
+        tag: &str,
+        head_kind: EntityKind,
+        head: &Iri<String>,
+        range: &DataRange,
+    ) -> Result<(), WriteError> {
+        self.append("<")?;
+        self.append(tag)?;
+        self.append(">")?;
+        self.entity(head_kind, head)?;
+        self.data_range(range, 1)?;
+        self.append("</")?;
+        self.append(tag)?;
+        self.append(">\n")
+    }
+
+    fn data_range(&mut self, range: &DataRange, depth: usize) -> Result<(), WriteError> {
+        if depth > 64 {
+            return Err(WriteError::Unsupported("nesting depth exceeds 64"));
+        }
+        let operands = match range {
+            DataRange::Datatype(iri) => return self.entity(EntityKind::Datatype, iri),
+            DataRange::DataIntersectionOf(operands) | DataRange::DataUnionOf(operands) => {
+                operands.as_slice()
+            }
+            DataRange::DataComplementOf(operand) => std::slice::from_ref(operand.as_ref()),
+            _ => return Err(WriteError::Unsupported("data range production")),
+        };
+        let tag = range.kind().functional_syntax_production();
+        self.append("<")?;
+        self.append(tag)?;
+        self.append(">")?;
+        for operand in operands {
+            self.data_range(operand, depth + 1)?;
+        }
+        self.append("</")?;
+        self.append(tag)?;
+        self.append(">")
+    }
+
     fn data_schema_axiom(
         &mut self,
         tag: &str,
@@ -423,14 +464,16 @@ impl Encoder {
                 Some((EntityKind::Class, class)),
             ),
             Axiom::DataPropertyRange {
-                property,
-                range: DataRange::Datatype(datatype),
-                ..
-            } => self.data_schema_axiom(
+                property, range, ..
+            } => self.range_axiom(
                 "DataPropertyRange",
+                EntityKind::DataProperty,
                 property,
-                Some((EntityKind::Datatype, datatype)),
+                range,
             ),
+            Axiom::DatatypeDefinition {
+                datatype, range, ..
+            } => self.range_axiom("DatatypeDefinition", EntityKind::Datatype, datatype, range),
             Axiom::FunctionalDataProperty { property, .. } => {
                 self.data_schema_axiom("FunctionalDataProperty", property, None)
             }
