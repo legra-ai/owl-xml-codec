@@ -9,6 +9,7 @@ use owl_structural_model::{Annotation, Axiom, OntologyId};
 mod document;
 mod event_input;
 mod local_entities;
+mod next_event;
 mod prefix_table;
 mod reader;
 mod writer;

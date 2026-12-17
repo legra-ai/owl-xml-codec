@@ -63,10 +63,10 @@ impl Machine {
         if self.frames.len() == 1 {
             self.axiom_nodes = 0;
         }
-        self.axiom_nodes = self
-            .axiom_nodes
-            .checked_add(1)
-            .ok_or(Error::StructureLimit("axiom nodes"))?;
+        let Some(axiom_nodes) = self.axiom_nodes.checked_add(1) else {
+            return Err(Error::StructureLimit("axiom nodes"));
+        };
+        self.axiom_nodes = axiom_nodes;
         if self.axiom_nodes > self.config.max_axiom_nodes {
             return Err(Error::StructureLimit("axiom nodes"));
         }
@@ -152,10 +152,9 @@ impl Machine {
     }
 
     pub(crate) fn end(&mut self, resolver: &mut NamespaceResolver) -> Result<(), Error> {
-        let frame = self
-            .frames
-            .pop()
-            .ok_or(Error::Syntax("unmatched end element"))?;
+        let Some(frame) = self.frames.pop() else {
+            return Err(Error::Syntax("unmatched end element"));
+        };
         let scoped = frame.scoped;
         let event = self.close(frame.kind, AxiomAnnotations::new(frame.annotations));
         self.bases.leave(self.frames.len());

@@ -342,6 +342,7 @@ dependencies = [
  "horned-owl",
  "iri-namespace",
  "iri-rfc3987",
+ "memchr",
  "owl-structural-model",
  "quick-xml 0.42.0",
  "rdf-structural-model",

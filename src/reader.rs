@@ -134,7 +134,14 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
         self.state = State::Reading;
         self.buffer.clear();
         self.source.get_mut().begin(max_event_bytes);
-        let result = self.source.read_event_into_async(&mut self.buffer).await;
+        // An event the buffer already holds is read without the overhead of
+        // the awaiting tokenizer; the first event, which may begin with a
+        // byte order mark, and any event that needs input take that path.
+        let result = if !declaration_allowed && self.source.get_ref().holds_next_event() {
+            self.source.read_event_into(&mut self.buffer)
+        } else {
+            self.source.read_event_into_async(&mut self.buffer).await
+        };
         if self.source.buffer_position() > max_bytes as u64 || self.source.get_ref().limit_reached()
         {
             return Err(Error::InputLimit { limit: max_bytes });

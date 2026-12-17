@@ -168,8 +168,10 @@ impl<'a> Attributes<'a> {
     }
 
     pub(super) fn required(&mut self, key: AttributeName<'_>) -> Result<Cow<'a, str>, Error> {
-        self.remove(key)
-            .ok_or(Error::Syntax("missing required attribute"))
+        let Some(value) = self.remove(key) else {
+            return Err(Error::Syntax("missing required attribute"));
+        };
+        Ok(value)
     }
 
     pub(super) fn exhausted(self) -> Result<(), Error> {
