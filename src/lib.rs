@@ -129,6 +129,8 @@ pub enum Error {
     Syntax(&'static str),
     #[error("unsupported OWL/XML construct: {0}")]
     Unsupported(&'static str),
+    #[error("a pending read was cancelled after consuming input; the reader cannot resume")]
+    Interrupted,
     #[error("the reader already failed and yields no further events")]
     Failed,
 }
