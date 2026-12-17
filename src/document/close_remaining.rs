@@ -24,7 +24,7 @@ impl Machine {
                 property: Some(property),
                 individual: Some(individual),
             } => {
-                self.push_class(ClassExpression::object_has_value(property, individual))?;
+                self.push_class(ClassExpression::object_has_value(property, *individual))?;
                 return Ok(());
             }
             Kind::SelfRestriction(Some(property)) => {
@@ -43,23 +43,35 @@ impl Machine {
             } => {
                 let expression = match (form, filler) {
                     (ObjectRestriction::Some, Some(filler)) => {
-                        ClassExpression::object_some_values_from(property, filler)
+                        ClassExpression::object_some_values_from(property, *filler)
                     }
                     (ObjectRestriction::All, Some(filler)) => {
-                        ClassExpression::object_all_values_from(property, filler)
+                        ClassExpression::object_all_values_from(property, *filler)
                     }
                     (
                         ObjectRestriction::Cardinality(CardinalityRestriction::Min(cardinality)),
                         filler,
-                    ) => ClassExpression::object_min_cardinality(cardinality, property, filler),
+                    ) => ClassExpression::object_min_cardinality(
+                        cardinality,
+                        property,
+                        filler.map(|filler| *filler),
+                    ),
                     (
                         ObjectRestriction::Cardinality(CardinalityRestriction::Max(cardinality)),
                         filler,
-                    ) => ClassExpression::object_max_cardinality(cardinality, property, filler),
+                    ) => ClassExpression::object_max_cardinality(
+                        cardinality,
+                        property,
+                        filler.map(|filler| *filler),
+                    ),
                     (
                         ObjectRestriction::Cardinality(CardinalityRestriction::Exact(cardinality)),
                         filler,
-                    ) => ClassExpression::object_exact_cardinality(cardinality, property, filler),
+                    ) => ClassExpression::object_exact_cardinality(
+                        cardinality,
+                        property,
+                        filler.map(|filler| *filler),
+                    ),
                     _ => return Err(Error::Syntax("restriction requires a class filler")),
                 };
                 self.push_class(expression)?;
@@ -72,7 +84,7 @@ impl Machine {
                 property: Some(property),
                 value: Some(value),
             } => {
-                let annotation = Annotation::new(property, value).with_annotations(annotations);
+                let annotation = Annotation::new(property, *value).with_annotations(annotations);
                 let parent = self
                     .frames
                     .last_mut()
@@ -90,7 +102,7 @@ impl Machine {
                 subject: Some(subject),
                 value: Some(value),
             } => OntologyEvent::Axiom(Box::new(Axiom::annotation_assertion(
-                property, subject, value,
+                property, *subject, *value,
             ))),
             Kind::AnnotationRelation(form, [Some(first), Some(second)]) => {
                 let axiom = match form {

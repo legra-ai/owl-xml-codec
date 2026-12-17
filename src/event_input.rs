@@ -57,9 +57,8 @@ impl<R: AsyncRead + Unpin> AsyncBufRead for EventInput<R> {
     fn poll_fill_buf(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<&[u8]>> {
         let this = self.get_mut();
         if this.start == this.end && this.unread > 0 {
-            let capacity = usize::try_from(this.unread).map_or(this.block.len(), |unread| {
-                unread.min(this.block.len())
-            });
+            let capacity = usize::try_from(this.unread)
+                .map_or(this.block.len(), |unread| unread.min(this.block.len()));
             let mut block = ReadBuf::new(&mut this.block[..capacity]);
             ready!(Pin::new(&mut this.source).poll_read(cx, &mut block))?;
             let filled = block.filled().len();

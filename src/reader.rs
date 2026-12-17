@@ -135,8 +135,7 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
         self.buffer.clear();
         self.source.get_mut().begin(max_event_bytes);
         let result = self.source.read_event_into_async(&mut self.buffer).await;
-        if self.source.buffer_position() > max_bytes as u64
-            || self.source.get_ref().limit_reached()
+        if self.source.buffer_position() > max_bytes as u64 || self.source.get_ref().limit_reached()
         {
             return Err(Error::InputLimit { limit: max_bytes });
         }
@@ -161,8 +160,7 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
                 machine.start(&mut self.namespaces, &element, self.entities.as_ref())?;
             }
             Event::End(_) => {
-                machine.end()?;
-                self.namespaces.pop();
+                machine.end(&mut self.namespaces)?;
             }
             Event::Text(value) => {
                 check_text(value.as_ref())?;

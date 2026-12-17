@@ -49,7 +49,7 @@ pub(super) fn class_expression(
         | "DataMinCardinality"
         | "DataMaxCardinality"
         | "DataExactCardinality" => {
-            let raw = attrs.required("cardinality")?;
+            let raw = attrs.required(AttributeName::Cardinality)?;
             let cardinality = cardinality_attribute(&raw)?;
             let form = match tag {
                 "ObjectMinCardinality" | "DataMinCardinality" => {
@@ -129,7 +129,7 @@ fn scoped_blank(
     let scope = scope.ok_or(Error::Unsupported(
         "anonymous individual requires caller scope",
     ))?;
-    let label = attrs.required("nodeID")?;
+    let label = attrs.required(AttributeName::NodeId)?;
     if !NcName::is_valid(&label) {
         return Err(Error::Syntax("nodeID must be an XML NCName"));
     }

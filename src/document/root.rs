@@ -18,8 +18,8 @@ impl Phase {
     ) -> Result<(Phase, Kind), Error> {
         Ok(match local {
             "Prefix" => {
-                let name = PrefixTable::label(attrs.required("name")?.into_owned())?;
-                let iri = resolve(&attrs.required("IRI")?, base)?;
+                let name = PrefixTable::label(attrs.required(AttributeName::Name)?.into_owned())?;
+                let iri = resolve(&attrs.required(AttributeName::Iri)?, base)?;
                 (Phase::Prefix, Kind::Prefix { name, iri })
             }
             "Import" => (Phase::Import, Kind::Import(String::new())),

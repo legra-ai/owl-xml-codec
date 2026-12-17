@@ -56,7 +56,7 @@ impl Machine {
             return Err(Error::Syntax("expected an OWL namespace element"));
         }
         let own_base = attrs
-            .remove("xml:base")
+            .remove(AttributeName::XmlBase)
             .map(|reference| resolve(&reference, self.bases.current()))
             .transpose()?;
         let base = own_base.as_ref().unwrap_or_else(|| self.bases.current());
@@ -104,13 +104,13 @@ impl Machine {
             }
             match self.frames.last_mut().map(|frame| &mut frame.kind) {
                 None if !self.root_found && local.as_ref() == "Ontology" => {
-                    attrs.remove("xsi:schemaLocation");
+                    attrs.remove(AttributeName::XsiSchemaLocation);
                     let ontology = attrs
-                        .remove("ontologyIRI")
+                        .remove(AttributeName::OntologyIri)
                         .map(|value| resolve(&value, base))
                         .transpose()?;
                     let version = attrs
-                        .remove("versionIRI")
+                        .remove(AttributeName::VersionIri)
                         .map(|value| resolve(&value, base))
                         .transpose()?;
                     let identity = OntologyId::try_new(ontology, version)
@@ -137,6 +137,7 @@ impl Machine {
                 )?,
             }
         };
+        let scoped = attrs.scoped();
         attrs.exhausted()?;
         if let Some(base) = own_base {
             self.bases.enter(self.frames.len(), base);
@@ -145,17 +146,22 @@ impl Machine {
             kind,
             annotations: Vec::new(),
             operands_started: false,
+            scoped,
         });
         Ok(())
     }
 
-    pub(crate) fn end(&mut self) -> Result<(), Error> {
+    pub(crate) fn end(&mut self, resolver: &mut NamespaceResolver) -> Result<(), Error> {
         let frame = self
             .frames
             .pop()
             .ok_or(Error::Syntax("unmatched end element"))?;
+        let scoped = frame.scoped;
         let event = self.close(frame.kind, AxiomAnnotations::new(frame.annotations));
         self.bases.leave(self.frames.len());
+        if scoped {
+            resolver.pop();
+        }
         event
     }
 
@@ -228,7 +234,7 @@ impl Machine {
                 property: Some(_),
                 filler: slot @ None,
                 ..
-            }) => *slot = Some(value),
+            }) => *slot = Some(Box::new(value)),
             Some(
                 Kind::Properties(PropertyAxiom::ClassRelation {
                     class: slot @ None, ..
@@ -238,7 +244,7 @@ impl Machine {
                 | Kind::Key {
                     class: slot @ None, ..
                 },
-            ) => *slot = Some(value),
+            ) => *slot = Some(Box::new(value)),
             _ => return Err(Error::Syntax("unexpected class expression")),
         }
         Ok(())
@@ -255,12 +261,12 @@ impl Machine {
                     value: slot @ None,
                     ..
                 },
-            ) => *slot = Some(value),
+            ) => *slot = Some(Box::new(value)),
             Some(Kind::AnnotationAssertion {
                 subject: slot @ None,
                 ..
             }) => {
-                *slot = Some(match value {
+                *slot = Some(Box::new(match value {
                     AnnotationValue::Iri(iri) => AnnotationSubject::Iri(iri),
                     AnnotationValue::AnonymousIndividual(blank) => {
                         AnnotationSubject::AnonymousIndividual(blank)
@@ -268,7 +274,7 @@ impl Machine {
                     AnnotationValue::Literal(_) => {
                         return Err(Error::Syntax("invalid annotation subject"));
                     }
-                });
+                }));
             }
             Some(Kind::AnnotationRelation(
                 AnnotationRelation::Domain | AnnotationRelation::Range,

@@ -13,11 +13,7 @@ use crate::{Error, OntologyEvent};
 
 impl Machine {
     /// Complete one popped frame.
-    pub(super) fn close(
-        &mut self,
-        kind: Kind,
-        annotations: AxiomAnnotations,
-    ) -> Result<(), Error> {
+    pub(super) fn close(&mut self, kind: Kind, annotations: AxiomAnnotations) -> Result<(), Error> {
         let event = match kind {
             Kind::Root(_) => return Ok(()),
             Kind::Prefix { name, iri } => {
@@ -38,7 +34,7 @@ impl Machine {
                 let class = class.ok_or(Error::Syntax("missing HasKey class expression"))?;
                 let properties = KeyProperties::try_new(objects, data)
                     .map_err(|_| Error::Syntax("HasKey requires at least one property"))?;
-                OntologyEvent::Axiom(Box::new(Axiom::has_key(class, properties)))
+                OntologyEvent::Axiom(Box::new(Axiom::has_key(*class, properties)))
             }
             Kind::NamedClass(iri) => {
                 self.push_class(ClassExpression::named(iri))?;
@@ -68,14 +64,14 @@ impl Machine {
                 let axiom = if negative {
                     Axiom::NegativeDataPropertyAssertion {
                         property,
-                        source,
+                        source: *source,
                         value: *value,
                         annotations,
                     }
                 } else {
                     Axiom::DataPropertyAssertion {
                         property,
-                        source,
+                        source: *source,
                         value: *value,
                         annotations,
                     }
@@ -205,7 +201,7 @@ impl Machine {
                 return Ok(());
             }
             Kind::DataPropertyDomain(Some(property), Some(domain)) => {
-                OntologyEvent::Axiom(Box::new(Axiom::data_property_domain(property, domain)))
+                OntologyEvent::Axiom(Box::new(Axiom::data_property_domain(property, *domain)))
             }
             Kind::FunctionalDataProperty(Some(property)) => {
                 OntologyEvent::Axiom(Box::new(Axiom::functional_data_property(property)))
@@ -220,7 +216,7 @@ impl Machine {
                 return Ok(());
             }
             Kind::ClassAssertion(Some(class), Some(individual)) => {
-                OntologyEvent::Axiom(Box::new(Axiom::class_assertion(class, individual)))
+                OntologyEvent::Axiom(Box::new(Axiom::class_assertion(*class, *individual)))
             }
             Kind::ClassAssertion(..) => {
                 return Err(Error::Syntax(
@@ -248,13 +244,13 @@ impl Machine {
                         Some(_),
                         [slot @ None, _] | [_, slot @ None],
                     ))) => {
-                        *slot = Some(individual);
+                        *slot = Some(Box::new(individual));
                     }
                     Some(
                         Kind::IndividualRelation { members, .. } | Kind::ObjectEnumeration(members),
                     ) => members.push(individual),
                     Some(Kind::DataAssertion(_, Some(_), slot @ None, None)) => {
-                        *slot = Some(individual)
+                        *slot = Some(Box::new(individual))
                     }
                     _ => return Err(Error::Syntax("unexpected individual")),
                 }

@@ -4,7 +4,7 @@
 use iri_rfc3987::{Iri, IriRef};
 use rustc_hash::FxHashMap;
 
-use super::attributes::{Attributes, xml_space};
+use super::attributes::{AttributeName, Attributes, xml_space};
 use super::frame::{Kind, TextKind};
 use crate::{Error, prefix_table::PrefixTable};
 
@@ -105,7 +105,10 @@ impl Terms {
         attrs: &mut Attributes<'_>,
         base: &Iri<String>,
     ) -> Result<Iri<String>, Error> {
-        match (attrs.remove("IRI"), attrs.remove("abbreviatedIRI")) {
+        match (
+            attrs.remove(AttributeName::Iri),
+            attrs.remove(AttributeName::AbbreviatedIri),
+        ) {
             (Some(reference), None) => self.resolve(&reference, base),
             (None, Some(abbreviated)) => self.expand(&abbreviated),
             _ => Err(Error::Syntax(
@@ -121,10 +124,12 @@ impl Terms {
         base: &Iri<String>,
     ) -> Result<Kind, Error> {
         let datatype = attrs
-            .remove("datatypeIRI")
+            .remove(AttributeName::DatatypeIri)
             .map(|value| self.resolve(&value, base))
             .transpose()?;
-        let language = attrs.remove("xml:lang").map(|value| value.into_owned());
+        let language = attrs
+            .remove(AttributeName::XmlLang)
+            .map(|value| value.into_owned());
         if datatype.is_some() && language.is_some() {
             return Err(Error::Syntax("literal datatype and language conflict"));
         }

@@ -125,7 +125,10 @@ impl Kind {
                 terms.entity_iri(attrs, base)?,
             )),
             Kind::DatatypeRestriction(Some(_), _) if local == "FacetRestriction" => {
-                Kind::FacetRestriction(terms.resolve(&attrs.required("facet")?, base)?, None)
+                Kind::FacetRestriction(
+                    terms.resolve(&attrs.required(AttributeName::Facet)?, base)?,
+                    None,
+                )
             }
             Kind::DatatypeRestriction(..) => {
                 return Err(Error::Syntax(

@@ -9,19 +9,57 @@ use smallvec::SmallVec;
 use super::frame::*;
 use crate::{Error, local_entities::LocalEntities, prefix_table::NcName};
 
+/// The expanded name of an OWL/XML attribute; the names the codec reads
+/// are told apart without comparing text again.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum AttributeName<'a> {
+    Iri,
+    AbbreviatedIri,
+    DatatypeIri,
+    OntologyIri,
+    VersionIri,
+    Name,
+    Facet,
+    Cardinality,
+    NodeId,
+    XmlBase,
+    XmlLang,
+    XsiSchemaLocation,
+    /// Any other unprefixed name, which the element must not carry.
+    Other(&'a str),
+}
+
+impl<'a> AttributeName<'a> {
+    fn unprefixed(local: &'a str) -> Self {
+        match local {
+            "IRI" => Self::Iri,
+            "abbreviatedIRI" => Self::AbbreviatedIri,
+            "datatypeIRI" => Self::DatatypeIri,
+            "ontologyIRI" => Self::OntologyIri,
+            "versionIRI" => Self::VersionIri,
+            "name" => Self::Name,
+            "facet" => Self::Facet,
+            "cardinality" => Self::Cardinality,
+            "nodeID" => Self::NodeId,
+            other => Self::Other(other),
+        }
+    }
+}
+
 /// One attribute of the current element under its expanded OWL/XML name.
 struct Attribute<'a> {
-    name: &'a str,
+    name: AttributeName<'a>,
     value: Cow<'a, str>,
 }
 
 /// The ordinary attributes of one element, borrowed from the XML event
 /// buffer. A value is owned only when attribute normalization changed it.
-#[derive(Default)]
 pub(super) struct Attributes<'a> {
     // bounded: the attributes of one element, capped by the per-event input
     // budget; up to four are stored inline without allocation.
     entries: SmallVec<[Attribute<'a>; 4]>,
+    /// Whether the element declares namespaces and so opened a resolver scope.
+    scoped: bool,
 }
 
 impl<'a> Attributes<'a> {
@@ -31,16 +69,12 @@ impl<'a> Attributes<'a> {
         entities: Option<&LocalEntities>,
         limit: usize,
     ) -> Result<Self, Error> {
-        // The tokenizer's namespace reader installs raw values. Start an empty
-        // scope and install normalized declarations before resolving any names.
-        resolver
-            .push(&BytesStart::new(""))
-            .map_err(quick_xml::Error::from)?;
         // bounded: the attributes of one element, capped by the per-event
         // input budget; up to eight are stored inline.
         let mut seen: SmallVec<[QName<'a>; 8]> = SmallVec::new();
         let mut pending: SmallVec<[(QName<'a>, Cow<'a, str>); 4]> = SmallVec::new();
         let mut expanded = 0usize;
+        let mut scoped = false;
         // Duplicate raw names are refused below without the tokenizer's
         // per-element allocation for the same check.
         let mut attributes = element.attributes();
@@ -70,6 +104,15 @@ impl<'a> Attributes<'a> {
                 {
                     return Err(Error::Syntax("invalid prefixed namespace binding"));
                 }
+                // The tokenizer's namespace reader installs raw values. Open
+                // an empty scope and install normalized declarations before
+                // resolving any names. An element without declarations
+                // resolves in its parent's scope and opens none.
+                if !std::mem::replace(&mut scoped, true) {
+                    resolver
+                        .push(&BytesStart::new(""))
+                        .map_err(quick_xml::Error::from)?;
+                }
                 resolver
                     .add(prefix, Namespace(&value))
                     .map_err(quick_xml::Error::from)?;
@@ -77,7 +120,10 @@ impl<'a> Attributes<'a> {
                 pending.push((attr.key, value));
             }
         }
-        let mut result = Self::default();
+        let mut result = Self {
+            entries: SmallVec::new(),
+            scoped,
+        };
         for (name, value) in pending {
             let name = Self::expanded_name(resolver, name)?;
             if result.entries.iter().any(|entry| entry.name == name) {
@@ -90,26 +136,38 @@ impl<'a> Attributes<'a> {
 
     /// The OWL/XML name of an ordinary attribute: an unprefixed local name,
     /// `xml:base`, `xml:lang` or `xsi:schemaLocation`.
-    fn expanded_name(resolver: &NamespaceResolver, name: QName<'a>) -> Result<&'a str, Error> {
+    fn expanded_name(
+        resolver: &NamespaceResolver,
+        name: QName<'a>,
+    ) -> Result<AttributeName<'a>, Error> {
         let (namespace, local) = resolver.resolve_attribute(name);
         let local = local.into_inner();
         Ok(match namespace {
-            ResolveResult::Unbound if !local.contains(':') => local,
-            ResolveResult::Bound(namespace) if namespace.0 == XML && local == "base" => "xml:base",
-            ResolveResult::Bound(namespace) if namespace.0 == XML && local == "lang" => "xml:lang",
+            ResolveResult::Unbound if !local.contains(':') => AttributeName::unprefixed(local),
+            ResolveResult::Bound(namespace) if namespace.0 == XML && local == "base" => {
+                AttributeName::XmlBase
+            }
+            ResolveResult::Bound(namespace) if namespace.0 == XML && local == "lang" => {
+                AttributeName::XmlLang
+            }
             ResolveResult::Bound(namespace) if namespace.0 == XSI && local == "schemaLocation" => {
-                "xsi:schemaLocation"
+                AttributeName::XsiSchemaLocation
             }
             _ => return Err(Error::Unsupported("namespaced attribute")),
         })
     }
 
-    pub(super) fn remove(&mut self, key: &str) -> Option<Cow<'a, str>> {
+    /// Whether the element opened a namespace scope, which its end closes.
+    pub(super) const fn scoped(&self) -> bool {
+        self.scoped
+    }
+
+    pub(super) fn remove(&mut self, key: AttributeName<'_>) -> Option<Cow<'a, str>> {
         let at = self.entries.iter().position(|entry| entry.name == key)?;
         Some(self.entries.swap_remove(at).value)
     }
 
-    pub(super) fn required(&mut self, key: &str) -> Result<Cow<'a, str>, Error> {
+    pub(super) fn required(&mut self, key: AttributeName<'_>) -> Result<Cow<'a, str>, Error> {
         self.remove(key)
             .ok_or(Error::Syntax("missing required attribute"))
     }

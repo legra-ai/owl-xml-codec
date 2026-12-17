@@ -14,12 +14,12 @@ pub(super) enum PropertyAxiom {
     Assertion(
         bool,
         Option<ObjectPropertyExpression>,
-        [Option<Individual>; 2],
+        [Option<Box<Individual>>; 2],
     ),
     ClassRelation {
         is_domain: bool,
         property: Option<ObjectPropertyExpression>,
-        class: Option<ClassExpression>,
+        class: Option<Box<ClassExpression>>,
     },
     Characteristic(PropertyAxiomBuilder, Option<ObjectPropertyExpression>),
     InversePair([Option<ObjectPropertyExpression>; 2]),
@@ -116,13 +116,13 @@ impl PropertyAxiom {
                 if is_domain {
                     Ok(Axiom::ObjectPropertyDomain {
                         property,
-                        domain: class,
+                        domain: *class,
                         annotations,
                     })
                 } else {
                     Ok(Axiom::ObjectPropertyRange {
                         property,
-                        range: class,
+                        range: *class,
                         annotations,
                     })
                 }
@@ -134,7 +134,7 @@ impl PropertyAxiom {
                 } else {
                     Axiom::object_property_assertion
                 };
-                Ok(build(property, source, target))
+                Ok(build(property, *source, *target))
             }
             Self::Assertion(..) => Err(Error::Syntax(
                 "object property assertion needs a property and two individuals",
