@@ -91,6 +91,26 @@ awaits the Tokio sink, and `finish` closes the document and flushes the sink.
 Invalid events fail before writing. Sink failures and cancelled writes stop
 the writer and can leave a partial event.
 
+## Performance
+
+`cargo bench --bench comparison` reads and writes a generated ontology of
+180,097 axioms (27 MiB of OWL/XML) with this crate and with
+[horned-owl](https://crates.io/crates/horned-owl) 7.1. The table lists the
+best of five runs on two GitHub-hosted runners (AMD EPYC), from the
+[competitor watch](.github/workflows/competitor-watch.yml) on 2026-12-17.
+
+| Task | owl-xml-codec | horned-owl stream | horned-owl ontology |
+| ---- | ------------- | ----------------- | ------------------- |
+| Read, ms | 203.0 / 359.6 | 249.6 / 405.8 | 368.5 / 635.6 |
+| Read, peak heap MiB | 1.3 | 16.7 | 57.5 |
+| Write, ms | 76.0 / 83.8 | — | 147.0 / 202.5 |
+| Write, peak heap MiB | 44.5 | — | 69.8 |
+
+Before this work, the reader took 332 ms against horned-owl's 211 ms, and
+the writer took 129 ms against 108 ms. The reader keeps its 8 KiB
+read-ahead and awaits its source only when the next XML event is not
+already buffered.
+
 ## Standards and conformance targets
 
 Read and write [OWL 2 XML Serialization, Second Edition](https://www.w3.org/TR/2012/REC-owl2-xml-serialization-20121211/).
