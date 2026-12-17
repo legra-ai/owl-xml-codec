@@ -56,35 +56,42 @@ struct Attribute<'a> {
 /// buffer. A value is owned only when attribute normalization changed it.
 pub(super) struct Attributes<'a> {
     // bounded: the attributes of one element, capped by the per-event input
-    // budget; up to four are stored inline without allocation.
-    entries: SmallVec<[Attribute<'a>; 4]>,
+    // budget; up to two are stored inline without allocation.
+    entries: SmallVec<[Attribute<'a>; 2]>,
     /// Whether the element declares namespaces and so opened a resolver scope.
     scoped: bool,
 }
 
 impl<'a> Attributes<'a> {
-    pub(super) fn parse(
+    pub(super) fn new() -> Self {
+        Self {
+            entries: SmallVec::new(),
+            scoped: false,
+        }
+    }
+
+    /// Read the attributes of `element` into this empty set, installing its
+    /// namespace declarations in `resolver`.
+    pub(super) fn read(
+        &mut self,
         resolver: &mut NamespaceResolver,
         element: &'a BytesStart<'_>,
         entities: Option<&LocalEntities>,
         limit: usize,
-    ) -> Result<Self, Error> {
-        // bounded: the attributes of one element, capped by the per-event
-        // input budget; up to eight are stored inline.
-        let mut seen: SmallVec<[QName<'a>; 8]> = SmallVec::new();
-        let mut pending: SmallVec<[(QName<'a>, Cow<'a, str>); 4]> = SmallVec::new();
+    ) -> Result<(), Error> {
+        // bounded: the prefixed attributes and the namespace declarations of
+        // one element, capped by the per-event input budget; a few are
+        // stored inline.
+        let mut prefixed: SmallVec<[(QName<'a>, Cow<'a, str>); 2]> = SmallVec::new();
+        let mut bindings: SmallVec<[QName<'a>; 2]> = SmallVec::new();
         let mut expanded = 0usize;
-        let mut scoped = false;
-        // Duplicate raw names are refused below without the tokenizer's
-        // per-element allocation for the same check.
+        // Duplicate raw names are refused here, without the tokenizer's
+        // per-element allocation for the same check: an unprefixed name is
+        // compared by its classified name, the others among their own kind.
         let mut attributes = element.attributes();
         attributes.with_checks(false);
         for attr in attributes {
             let attr = attr.map_err(|_| Error::Syntax("invalid XML attribute"))?;
-            if seen.contains(&attr.key) {
-                return Err(Error::Syntax("invalid XML attribute"));
-            }
-            seen.push(attr.key);
             let value = if let Some(entities) = entities {
                 expanded = expanded.saturating_add(entities.attribute_bytes(attr.value.as_bytes()));
                 if expanded > limit {
@@ -99,6 +106,10 @@ impl<'a> Attributes<'a> {
             };
             check_text(&value)?;
             if let Some(prefix) = attr.key.as_namespace_binding() {
+                if bindings.contains(&attr.key) {
+                    return Err(Error::Syntax("invalid XML attribute"));
+                }
+                bindings.push(attr.key);
                 if let PrefixDeclaration::Named(name) = prefix
                     && (!NcName::is_valid(name) || value.is_empty())
                 {
@@ -108,7 +119,7 @@ impl<'a> Attributes<'a> {
                 // an empty scope and install normalized declarations before
                 // resolving any names. An element without declarations
                 // resolves in its parent's scope and opens none.
-                if !std::mem::replace(&mut scoped, true) {
+                if !std::mem::replace(&mut self.scoped, true) {
                     resolver
                         .push(&BytesStart::new(""))
                         .map_err(quick_xml::Error::from)?;
@@ -116,22 +127,29 @@ impl<'a> Attributes<'a> {
                 resolver
                     .add(prefix, Namespace(&value))
                     .map_err(quick_xml::Error::from)?;
+            } else if attr.key.prefix().is_none() {
+                // An unprefixed attribute is in no namespace: the default
+                // namespace does not apply to attributes.
+                let name = AttributeName::unprefixed(attr.key.local_name().into_inner());
+                if self.entries.iter().any(|entry| entry.name == name) {
+                    return Err(Error::Syntax("invalid XML attribute"));
+                }
+                self.entries.push(Attribute { name, value });
             } else {
-                pending.push((attr.key, value));
+                if prefixed.iter().any(|(key, _)| *key == attr.key) {
+                    return Err(Error::Syntax("invalid XML attribute"));
+                }
+                prefixed.push((attr.key, value));
             }
         }
-        let mut result = Self {
-            entries: SmallVec::new(),
-            scoped,
-        };
-        for (name, value) in pending {
-            let name = Self::expanded_name(resolver, name)?;
-            if result.entries.iter().any(|entry| entry.name == name) {
+        for (key, value) in prefixed.drain(..) {
+            let name = Self::expanded_name(resolver, key)?;
+            if self.entries.iter().any(|entry| entry.name == name) {
                 return Err(Error::Syntax("duplicate expanded attribute name"));
             }
-            result.entries.push(Attribute { name, value });
+            self.entries.push(Attribute { name, value });
         }
-        Ok(result)
+        Ok(())
     }
 
     /// The OWL/XML name of an ordinary attribute: an unprefixed local name,

@@ -1,6 +1,6 @@
 //! The pull reader: one XML event read per pull until an ontology event completes.
 
-use quick_xml::events::Event;
+use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, name::NamespaceResolver};
 use tokio::io::AsyncRead;
 
@@ -62,7 +62,6 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
             READ_AHEAD,
             (config.max_bytes as u64).saturating_add(1),
         ));
-        source.config_mut().expand_empty_elements = true;
         source.config_mut().check_comments = true;
         Self {
             source,
@@ -125,6 +124,21 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
         }
     }
 
+    /// Check that the first element is the root a DOCTYPE names.
+    fn check_root(
+        root_started: &mut bool,
+        entities: Option<&LocalEntities>,
+        element: &BytesStart<'_>,
+    ) -> Result<(), Error> {
+        if !std::mem::replace(root_started, true)
+            && let Some(dtd) = entities
+            && element.name().as_ref() != dtd.root.as_str()
+        {
+            return Err(Error::Syntax("DOCTYPE does not name the root element"));
+        }
+        Ok(())
+    }
+
     /// Read and apply one XML event; the machine holds the ontology event it
     /// completes.
     async fn read_event(&mut self) -> Result<(), Error> {
@@ -158,13 +172,12 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
         let machine = &mut self.machine;
         match event {
             Event::Start(element) => {
-                if !std::mem::replace(&mut self.root_started, true)
-                    && let Some(dtd) = &self.entities
-                    && element.name().as_ref() != dtd.root.as_str()
-                {
-                    return Err(Error::Syntax("DOCTYPE does not name the root element"));
-                }
+                Self::check_root(&mut self.root_started, self.entities.as_ref(), &element)?;
                 machine.start(&mut self.namespaces, &element, self.entities.as_ref())?;
+            }
+            Event::Empty(element) => {
+                Self::check_root(&mut self.root_started, self.entities.as_ref(), &element)?;
+                machine.empty(&mut self.namespaces, &element, self.entities.as_ref())?;
             }
             Event::End(_) => {
                 machine.end(&mut self.namespaces)?;
@@ -211,7 +224,7 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
                     return Err(Error::Unsupported("only UTF-8 XML 1.0"));
                 }
             }
-            Event::Decl(_) | Event::Empty(_) => return Err(Error::Syntax("unexpected XML event")),
+            Event::Decl(_) => return Err(Error::Syntax("unexpected XML event")),
             Event::DocType(value) => {
                 if self.root_started || self.entities.is_some() {
                     return Err(Error::Syntax("DOCTYPE must occur once before the root"));

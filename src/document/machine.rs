@@ -40,17 +40,41 @@ impl Machine {
         }
     }
 
+    /// Open a start tag's element.
     pub(crate) fn start(
         &mut self,
         resolver: &mut NamespaceResolver,
         element: &BytesStart<'_>,
         entities: Option<&LocalEntities>,
     ) -> Result<(), Error> {
+        let frame = self.open(resolver, element, entities)?;
+        self.frames.push(frame);
+        Ok(())
+    }
+
+    /// Open and close an empty-element tag's element, without stacking it.
+    pub(crate) fn empty(
+        &mut self,
+        resolver: &mut NamespaceResolver,
+        element: &BytesStart<'_>,
+        entities: Option<&LocalEntities>,
+    ) -> Result<(), Error> {
+        let frame = self.open(resolver, element, entities)?;
+        self.finish(frame, resolver)
+    }
+
+    /// The frame of an element opened beneath the open frames.
+    fn open(
+        &mut self,
+        resolver: &mut NamespaceResolver,
+        element: &BytesStart<'_>,
+        entities: Option<&LocalEntities>,
+    ) -> Result<Frame, Error> {
         if self.frames.len() >= self.config.max_depth {
             return Err(Error::StructureLimit("nesting depth"));
         }
-        let mut attrs =
-            Attributes::parse(resolver, element, entities, self.config.max_event_bytes)?;
+        let mut attrs = Attributes::new();
+        attrs.read(resolver, element, entities, self.config.max_event_bytes)?;
         let (namespace, local) = resolver.resolve_element(element.name());
         if !matches!(namespace, ResolveResult::Bound(value) if value.0 == OWL) {
             return Err(Error::Syntax("expected an OWL namespace element"));
@@ -142,19 +166,24 @@ impl Machine {
         if let Some(base) = own_base {
             self.bases.enter(self.frames.len(), base);
         }
-        self.frames.push(Frame {
+        Ok(Frame {
             kind,
             annotations: Vec::new(),
             operands_started: false,
             scoped,
-        });
-        Ok(())
+        })
     }
 
     pub(crate) fn end(&mut self, resolver: &mut NamespaceResolver) -> Result<(), Error> {
         let Some(frame) = self.frames.pop() else {
             return Err(Error::Syntax("unmatched end element"));
         };
+        self.finish(frame, resolver)
+    }
+
+    /// Complete the frame of the element that just ended, which is no
+    /// longer stacked.
+    fn finish(&mut self, frame: Frame, resolver: &mut NamespaceResolver) -> Result<(), Error> {
         let scoped = frame.scoped;
         let event = self.close(frame.kind, AxiomAnnotations::new(frame.annotations));
         self.bases.leave(self.frames.len());
