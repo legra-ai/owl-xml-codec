@@ -40,7 +40,11 @@ axiom list operands have separate limits. The default class list limit is
 1024, configurable with `Config::with_class_operand_limit`. The reader reads
 XML only while the caller pulls, with at most 8 KiB of source read-ahead.
 After an error it yields `Error::Failed`. Use a transactional consumer if a
-later parse error must roll back previously pulled events.
+later parse error must roll back previously pulled events. Dropping a pending
+`next_event` future can discard input the tokenizer already consumed, which a
+partially read XML event cannot recover; the next call then returns
+`Error::Interrupted` rather than continuing silently, and later calls return
+`Error::Failed`.
 
 ```rust
 use std::num::NonZeroUsize;

@@ -31,8 +31,14 @@ enum State {
 /// An import event reports its resolved IRI. Callers decide how to load it.
 /// The source can read ahead up to 8 KiB, and the reader reads further XML
 /// events only while the caller pulls. After an error the reader yields
-/// [`Error::Failed`]. Cancelling a pending [`OwlXmlReader::next_event`]
-/// future may lose input; drop the reader then.
+/// [`Error::Failed`].
+///
+/// Cancellation: dropping a pending [`OwlXmlReader::next_event`] future can
+/// discard bytes the XML tokenizer already consumed, and the tokenizer cannot
+/// resume a partially read event. The reader therefore records every pull in
+/// flight; the next call after a dropped pull returns [`Error::Interrupted`]
+/// instead of silently continuing from a damaged position, and later calls
+/// return [`Error::Failed`].
 pub struct OwlXmlReader<R> {
     source: Source<R>,
     // bounded: the bytes of one XML event, capped by the per-event input budget.
@@ -44,6 +50,9 @@ pub struct OwlXmlReader<R> {
     entities: Option<LocalEntities>,
     root_started: bool,
     state: State,
+    /// Set while a pull is awaiting input; still set on entry only when the
+    /// previous pull's future was dropped before it completed.
+    pulling: bool,
 }
 
 impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
@@ -62,20 +71,29 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
             entities: None,
             root_started: false,
             state: State::Fresh,
+            pulling: false,
         }
     }
 
     /// Pull the next ontology event, or `None` once the document is complete.
     pub async fn next_event(&mut self) -> Result<Option<OntologyEvent>, Error> {
+        if self.state == State::Failed {
+            return Err(Error::Failed);
+        }
+        if std::mem::replace(&mut self.pulling, true) {
+            self.state = State::Failed;
+            return Err(Error::Interrupted);
+        }
         let result = match self.state {
-            State::Failed => return Err(Error::Failed),
-            State::Complete => return Ok(None),
+            State::Failed => Err(Error::Failed),
+            State::Complete => Ok(None),
             State::Fresh => match self.check_config() {
                 Ok(()) => self.pull().await,
                 Err(error) => Err(error),
             },
             State::Reading => self.pull().await,
         };
+        self.pulling = false;
         if result.is_err() {
             self.state = State::Failed;
         }
