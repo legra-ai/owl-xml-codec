@@ -15,7 +15,6 @@ pub(super) const XML: &str = "http://www.w3.org/XML/1998/namespace";
 pub(super) const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 
 pub(super) struct Frame {
-    pub(super) base: Iri<String>,
     pub(super) kind: Kind,
     pub(super) annotations: Vec<Annotation>,
     pub(super) operands_started: bool,

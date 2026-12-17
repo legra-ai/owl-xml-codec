@@ -1,15 +1,14 @@
 //! Closing frames: completed constructs become events or parent operands.
 
-use iri_rfc3987::Iri;
 use owl_structural_model::{
     Axiom, AxiomAnnotations, ClassExpression, DataRange, EntityKind, FacetRestriction,
     KeyProperties,
 };
 
-use super::attributes::*;
 use super::frame::*;
 use super::machine::*;
 use super::property_axiom::*;
+use super::terms::resolve;
 use crate::{Error, OntologyEvent};
 
 impl Machine {
@@ -17,18 +16,15 @@ impl Machine {
     pub(super) fn close(
         &mut self,
         kind: Kind,
-        base: Iri<String>,
         annotations: AxiomAnnotations,
-    ) -> Result<Option<OntologyEvent>, Error> {
+    ) -> Result<(), Error> {
         let event = match kind {
-            Kind::Root(_) => return Ok(None),
+            Kind::Root(_) => return Ok(()),
             Kind::Prefix { name, iri } => {
-                self.prefixes.declare(name.clone(), iri.clone())?;
+                self.terms.prefixes.declare(name.clone(), iri.clone())?;
                 OntologyEvent::Prefix { name, iri }
             }
-            Kind::Import(text) => {
-                OntologyEvent::Import(resolve(text.trim_matches(xml_space), &base)?)
-            }
+            Kind::Import(text) => OntologyEvent::Import(resolve(&text, self.bases.current())?),
             Kind::Declaration(Some(entity)) => {
                 OntologyEvent::Axiom(Box::new(Axiom::declaration(entity)))
             }
@@ -46,7 +42,7 @@ impl Machine {
             }
             Kind::NamedClass(iri) => {
                 self.push_class(ClassExpression::named(iri))?;
-                return Ok(None);
+                return Ok(());
             }
             Kind::BooleanClass(operator, operands) => {
                 let class = match operator {
@@ -65,7 +61,7 @@ impl Machine {
                     Error::Syntax("boolean class expression requires at least two operands")
                 })?;
                 self.push_class(class)?;
-                return Ok(None);
+                return Ok(());
             }
             Kind::DataAssertion(negative, Some(property), Some(source), Some(value)) => {
                 let annotations = AxiomAnnotations::empty();
@@ -123,14 +119,14 @@ impl Machine {
             Kind::RangeAxiom { .. } => return Err(Error::Syntax("incomplete range axiom")),
             Kind::NamedRange(iri) => {
                 self.push_range(DataRange::datatype(iri))?;
-                return Ok(None);
+                return Ok(());
             }
             Kind::DatatypeRestriction(Some(datatype), facets) => {
                 let range = DataRange::datatype_restriction(datatype, facets).map_err(|_| {
                     Error::Syntax("DatatypeRestriction requires at least one facet restriction")
                 })?;
                 self.push_range(range)?;
-                return Ok(None);
+                return Ok(());
             }
             Kind::DatatypeRestriction(None, _) => {
                 return Err(Error::Syntax("DatatypeRestriction requires a datatype"));
@@ -142,7 +138,7 @@ impl Machine {
                     return Err(Error::Syntax("facet outside datatype restriction"));
                 };
                 facets.push(FacetRestriction::new(facet, *value));
-                return Ok(None);
+                return Ok(());
             }
             Kind::FacetRestriction(_, None) => {
                 return Err(Error::Syntax("FacetRestriction requires a literal"));
@@ -159,7 +155,7 @@ impl Machine {
                 }
                 .map_err(|_| Error::Syntax("data restriction requires at least one property"))?;
                 self.push_class(expression)?;
-                return Ok(None);
+                return Ok(());
             }
             Kind::DataCardinality(form, Some(property), range) => {
                 let range = range.map(|range| *range);
@@ -175,14 +171,14 @@ impl Machine {
                     }
                 };
                 self.push_class(expression)?;
-                return Ok(None);
+                return Ok(());
             }
             Kind::DataCardinality(..) => {
                 return Err(Error::Syntax("data cardinality requires a property"));
             }
             Kind::DataValueRestriction(Some(property), Some(value)) => {
                 self.push_class(ClassExpression::data_has_value(property, *value))?;
-                return Ok(None);
+                return Ok(());
             }
             Kind::DataRangeRestriction { .. } | Kind::DataValueRestriction(..) => {
                 return Err(Error::Syntax("incomplete data restriction"));
@@ -191,7 +187,7 @@ impl Machine {
                 let range = DataRange::data_one_of(literals)
                     .map_err(|_| Error::Syntax("DataOneOf requires at least one literal"))?;
                 self.push_range(range)?;
-                return Ok(None);
+                return Ok(());
             }
             Kind::CompoundRange(operator, operands) => {
                 let range = match operator {
@@ -206,7 +202,7 @@ impl Machine {
                 }
                 .map_err(|_| Error::Syntax("compound range requires at least two operands"))?;
                 self.push_range(range)?;
-                return Ok(None);
+                return Ok(());
             }
             Kind::DataPropertyDomain(Some(property), Some(domain)) => {
                 OntologyEvent::Axiom(Box::new(Axiom::data_property_domain(property, domain)))
@@ -221,7 +217,7 @@ impl Machine {
                 let class = ClassExpression::object_one_of(individuals)
                     .map_err(|_| Error::Syntax("ObjectOneOf requires at least one individual"))?;
                 self.push_class(class)?;
-                return Ok(None);
+                return Ok(());
             }
             Kind::ClassAssertion(Some(class), Some(individual)) => {
                 OntologyEvent::Axiom(Box::new(Axiom::class_assertion(class, individual)))
@@ -262,15 +258,11 @@ impl Machine {
                     }
                     _ => return Err(Error::Syntax("unexpected individual")),
                 }
-                return Ok(None);
+                return Ok(());
             }
-            kind => return self.close_remaining(kind, base, annotations),
+            kind => return self.close_remaining(kind, annotations),
         };
-        Ok(Some(match event {
-            OntologyEvent::Axiom(axiom) => {
-                OntologyEvent::Axiom(Box::new(axiom.with_annotations(annotations)))
-            }
-            other => other,
-        }))
+        self.emit(event, annotations);
+        Ok(())
     }
 }

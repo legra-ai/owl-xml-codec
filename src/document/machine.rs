@@ -8,11 +8,11 @@ use quick_xml::events::BytesStart;
 use quick_xml::name::{NamespaceResolver, ResolveResult};
 
 use super::attributes::*;
+use super::bases::Bases;
 use super::frame::*;
 use super::property_axiom::*;
-use crate::{
-    Config, Error, OntologyEvent, local_entities::LocalEntities, prefix_table::PrefixTable,
-};
+use super::terms::{Terms, resolve};
+use crate::{Config, Error, OntologyEvent, local_entities::LocalEntities};
 
 pub(crate) struct Machine {
     pub(crate) config: Config,
@@ -20,18 +20,23 @@ pub(crate) struct Machine {
     // bounded: one frame per open element, capped by the nesting depth limit;
     // frames hold the one axiom under construction, capped by the axiom node limit.
     pub(super) frames: Vec<Frame>,
-    pub(super) prefixes: PrefixTable,
+    pub(super) terms: Terms,
+    pub(super) bases: Bases,
     pub(super) axiom_nodes: usize,
+    /// The ontology event completed by the last XML event, if any.
+    pub(crate) output: Option<OntologyEvent>,
 }
 
 impl Machine {
     pub(crate) fn new(config: Config) -> Self {
         Self {
-            prefixes: PrefixTable::new(config.max_prefixes),
+            terms: Terms::new(config.max_prefixes),
+            bases: Bases::new(config.base.clone()),
             config,
             root_found: false,
             frames: Vec::new(),
             axiom_nodes: 0,
+            output: None,
         }
     }
 
@@ -40,7 +45,7 @@ impl Machine {
         resolver: &mut NamespaceResolver,
         element: &BytesStart<'_>,
         entities: Option<&LocalEntities>,
-    ) -> Result<Option<OntologyEvent>, Error> {
+    ) -> Result<(), Error> {
         if self.frames.len() >= self.config.max_depth {
             return Err(Error::StructureLimit("nesting depth"));
         }
@@ -50,11 +55,11 @@ impl Machine {
         if !matches!(namespace, ResolveResult::Bound(value) if value.0 == OWL) {
             return Err(Error::Syntax("expected an OWL namespace element"));
         }
-        let inherited = self.frames.last().map_or(&self.config.base, |f| &f.base);
-        let base = match attrs.remove("xml:base") {
-            Some(reference) => resolve(&reference, inherited)?,
-            None => inherited.clone(),
-        };
+        let own_base = attrs
+            .remove("xml:base")
+            .map(|reference| resolve(&reference, self.bases.current()))
+            .transpose()?;
+        let base = own_base.as_ref().unwrap_or_else(|| self.bases.current());
         if self.frames.len() == 1 {
             self.axiom_nodes = 0;
         }
@@ -65,7 +70,6 @@ impl Machine {
         if self.axiom_nodes > self.config.max_axiom_nodes {
             return Err(Error::StructureLimit("axiom nodes"));
         }
-        let mut output = None;
         let annotation = local.as_ref() == "Annotation";
         let can_annotate = self.frames.last().is_some_and(|f| {
             matches!(
@@ -103,21 +107,21 @@ impl Machine {
                     attrs.remove("xsi:schemaLocation");
                     let ontology = attrs
                         .remove("ontologyIRI")
-                        .map(|value| resolve(&value, &base))
+                        .map(|value| resolve(&value, base))
                         .transpose()?;
                     let version = attrs
                         .remove("versionIRI")
-                        .map(|value| resolve(&value, &base))
+                        .map(|value| resolve(&value, base))
                         .transpose()?;
                     let identity = OntologyId::try_new(ontology, version)
                         .map_err(|_| Error::Syntax("versionIRI requires ontologyIRI"))?;
-                    output = Some(OntologyEvent::Ontology(identity));
+                    self.output = Some(OntologyEvent::Ontology(identity));
                     self.root_found = true;
                     Kind::Root(Phase::Prefix)
                 }
                 None => return Err(Error::Syntax("expected exactly one Ontology root")),
                 Some(Kind::Root(phase)) => {
-                    let (next, kind) = Phase::member(local.as_ref(), &mut attrs, &base)?;
+                    let (next, kind) = Phase::member(local.as_ref(), &mut attrs, base)?;
                     if *phase > next {
                         return Err(Error::Syntax("out-of-order ontology member"));
                     }
@@ -127,32 +131,42 @@ impl Machine {
                 Some(parent) => parent.child(
                     local.as_ref(),
                     &mut attrs,
-                    &base,
-                    &self.prefixes,
+                    base,
+                    &mut self.terms,
                     &self.config,
                 )?,
             }
         };
         attrs.exhausted()?;
+        if let Some(base) = own_base {
+            self.bases.enter(self.frames.len(), base);
+        }
         self.frames.push(Frame {
-            base,
             kind,
             annotations: Vec::new(),
             operands_started: false,
         });
-        Ok(output)
+        Ok(())
     }
 
-    pub(crate) fn end(&mut self) -> Result<Option<OntologyEvent>, Error> {
+    pub(crate) fn end(&mut self) -> Result<(), Error> {
         let frame = self
             .frames
             .pop()
             .ok_or(Error::Syntax("unmatched end element"))?;
-        self.close(
-            frame.kind,
-            frame.base,
-            AxiomAnnotations::new(frame.annotations),
-        )
+        let event = self.close(frame.kind, AxiomAnnotations::new(frame.annotations));
+        self.bases.leave(self.frames.len());
+        event
+    }
+
+    /// Emit a completed event; an axiom receives its annotations.
+    pub(super) fn emit(&mut self, event: OntologyEvent, annotations: AxiomAnnotations) {
+        self.output = Some(match event {
+            OntologyEvent::Axiom(axiom) if !annotations.is_empty() => {
+                OntologyEvent::Axiom(Box::new(axiom.with_annotations(annotations)))
+            }
+            other => other,
+        });
     }
 
     pub(super) fn push_range(&mut self, range: DataRange) -> Result<(), Error> {

@@ -2,7 +2,7 @@
 
 use quick_xml::events::Event;
 use quick_xml::{Reader, name::NamespaceResolver};
-use tokio::io::{AsyncRead, AsyncReadExt, BufReader, Take};
+use tokio::io::AsyncRead;
 
 use crate::document::{Machine, check_text};
 use crate::event_input::EventInput;
@@ -12,7 +12,7 @@ use crate::{Config, Error, OntologyEvent};
 /// The source may read ahead by at most one buffer of this size.
 const READ_AHEAD: usize = 8192;
 
-type Source<R> = Reader<EventInput<BufReader<Take<R>>>>;
+type Source<R> = Reader<EventInput<R>>;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum State {
@@ -57,10 +57,11 @@ pub struct OwlXmlReader<R> {
 
 impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
     pub fn new(source: R, config: Config) -> Self {
-        let mut source = Reader::from_reader(EventInput::new(BufReader::with_capacity(
+        let mut source = Reader::from_reader(EventInput::new(
+            source,
             READ_AHEAD,
-            source.take((config.max_bytes as u64).saturating_add(1)),
-        )));
+            (config.max_bytes as u64).saturating_add(1),
+        ));
         source.config_mut().expand_empty_elements = true;
         source.config_mut().check_comments = true;
         Self {
@@ -114,7 +115,8 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
 
     async fn pull(&mut self) -> Result<Option<OntologyEvent>, Error> {
         loop {
-            if let Some(event) = self.read_event().await? {
+            self.read_event().await?;
+            if let Some(event) = self.machine.output.take() {
                 return Ok(Some(event));
             }
             if self.state == State::Complete {
@@ -123,8 +125,9 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
         }
     }
 
-    /// Read and apply one XML event, returning the ontology event it completes.
-    async fn read_event(&mut self) -> Result<Option<OntologyEvent>, Error> {
+    /// Read and apply one XML event; the machine holds the ontology event it
+    /// completes.
+    async fn read_event(&mut self) -> Result<(), Error> {
         let max_bytes = self.machine.config.max_bytes;
         let max_event_bytes = self.machine.config.max_event_bytes;
         let declaration_allowed = self.state == State::Fresh;
@@ -133,7 +136,7 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
         self.source.get_mut().begin(max_event_bytes);
         let result = self.source.read_event_into_async(&mut self.buffer).await;
         if self.source.buffer_position() > max_bytes as u64
-            || self.source.get_ref().inner().get_ref().limit() == 0
+            || self.source.get_ref().limit_reached()
         {
             return Err(Error::InputLimit { limit: max_bytes });
         }
@@ -147,7 +150,7 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
             error => Error::Xml(error),
         })?;
         let machine = &mut self.machine;
-        Ok(match event {
+        match event {
             Event::Start(element) => {
                 if !std::mem::replace(&mut self.root_started, true)
                     && let Some(dtd) = &self.entities
@@ -155,17 +158,15 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
                 {
                     return Err(Error::Syntax("DOCTYPE does not name the root element"));
                 }
-                machine.start(&mut self.namespaces, &element, self.entities.as_ref())?
+                machine.start(&mut self.namespaces, &element, self.entities.as_ref())?;
             }
             Event::End(_) => {
-                let output = machine.end()?;
+                machine.end()?;
                 self.namespaces.pop();
-                output
             }
             Event::Text(value) => {
                 check_text(value.as_ref())?;
                 machine.append(&value.xml10_content())?;
-                None
             }
             Event::CData(value) => {
                 check_text(value.as_ref())?;
@@ -173,7 +174,6 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
                     return Err(Error::Syntax("CDATA outside text value"));
                 }
                 machine.append(&value.xml10_content())?;
-                None
             }
             Event::GeneralRef(value) => {
                 if !machine.in_text() {
@@ -188,15 +188,12 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
                         .ok_or(Error::Unsupported("undeclared XML entity"))?;
                     machine.append(replacement)?;
                 }
-                None
             }
             Event::Comment(value) => {
                 check_text(value.as_ref())?;
-                None
             }
             Event::PI(value) => {
                 check_text(value.as_ref())?;
-                None
             }
             Event::Decl(value) if declaration_allowed => {
                 let encoding = value
@@ -208,7 +205,6 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
                 {
                     return Err(Error::Unsupported("only UTF-8 XML 1.0"));
                 }
-                None
             }
             Event::Decl(_) | Event::Empty(_) => return Err(Error::Syntax("unexpected XML event")),
             Event::DocType(value) => {
@@ -225,13 +221,12 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
                     return Err(Error::Syntax("invalid DOCTYPE opener"));
                 }
                 self.entities = Some(dtd);
-                None
             }
             Event::Eof if machine.closed() => {
                 self.state = State::Complete;
-                None
             }
             Event::Eof => return Err(Error::Syntax("missing or incomplete Ontology root")),
-        })
+        }
+        Ok(())
     }
 }
