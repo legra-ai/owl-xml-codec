@@ -1,0 +1,14 @@
+//! OWL/XML document structure: the element state machine and its frames.
+mod attributes;
+mod child;
+mod close;
+mod close_remaining;
+mod frame;
+mod machine;
+mod operands;
+mod property_axiom;
+mod root;
+
+pub(crate) use attributes::{check_text, xml_space};
+pub(crate) use frame::{OWL, Phase};
+pub(crate) use machine::Machine;
