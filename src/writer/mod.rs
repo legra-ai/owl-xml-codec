@@ -3,6 +3,7 @@ mod axiom;
 mod class_expression;
 mod encoder;
 mod limits;
+mod node_id;
 mod owl_xml_writer;
 
 pub use limits::{WriteError, WriteLimits};

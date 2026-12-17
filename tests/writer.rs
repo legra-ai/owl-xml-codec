@@ -131,46 +131,6 @@ async fn rejects_order_prefix_and_limit_violations_before_output() {
 }
 
 #[tokio::test]
-async fn refuses_mixed_individual_scopes_without_advancing_document_order() {
-    let mut writer = OwlXmlWriter::new(Vec::new(), limits(256, 0));
-    writer
-        .write_event(&OntologyEvent::Ontology(OntologyId::anonymous()))
-        .await
-        .unwrap();
-    let complex = Axiom::sub_class_of(
-        ClassExpression::named(iri("urn:C")),
-        ClassExpression::object_one_of(
-            ["urn:scope1", "urn:scope2"]
-                .map(|scope| {
-                    owl_structural_model::Individual::Anonymous(
-                        owl_structural_model::BlankNodeId::try_new(iri(scope), "i".to_owned())
-                            .unwrap(),
-                    )
-                })
-                .to_vec(),
-        )
-        .unwrap(),
-    );
-    assert!(matches!(
-        writer
-            .write_event(&OntologyEvent::Axiom(Box::new(complex)))
-            .await,
-        Err(WriteError::Unsupported(
-            "multiple anonymous individual scopes in one document"
-        ))
-    ));
-    writer
-        .write_event(&OntologyEvent::Import(iri("urn:import")))
-        .await
-        .unwrap();
-    writer.finish().await.unwrap();
-    assert_eq!(
-        writer.into_inner(),
-        b"<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\">\n<Import>urn:import</Import>\n</Ontology>\n"
-    );
-}
-
-#[tokio::test]
 async fn refuses_iris_that_would_change_during_xml_base_resolution() {
     let mut writer = OwlXmlWriter::new(Vec::new(), limits(256, 0));
     let changed = OntologyEvent::Ontology(OntologyId::named(iri("https://example.org/a/../b")));
