@@ -26,7 +26,9 @@ impl ElementNames {
             Some(colon) => (&raw[..colon], &raw[colon + 1..]),
             None => ("", raw),
         };
-        if self.owl_prefix.as_deref() == Some(prefix) {
+        if self.owl_prefix.as_deref().is_some_and(|owl| owl.len() == prefix.len())
+            && (prefix.is_empty() || self.owl_prefix.as_deref() == Some(prefix))
+        {
             return Ok(local);
         }
         let (namespace, local) = resolver.resolve_element(name);
