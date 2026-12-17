@@ -15,10 +15,11 @@ pub(super) const XML: &str = "http://www.w3.org/XML/1998/namespace";
 pub(super) const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 
 pub(super) struct Frame {
-    pub(super) base: Iri<String>,
     pub(super) kind: Kind,
     pub(super) annotations: Vec<Annotation>,
     pub(super) operands_started: bool,
+    /// Whether the element opened a namespace scope.
+    pub(super) scoped: bool,
 }
 
 pub(super) enum Kind {
@@ -31,7 +32,7 @@ pub(super) enum Kind {
     Declaration(Option<Entity>),
     Classes(ClassAxiom, Vec<ClassExpression>),
     Key {
-        class: Option<ClassExpression>,
+        class: Option<Box<ClassExpression>>,
         objects: Vec<ObjectPropertyExpression>,
         data: Vec<Iri<String>>,
     },
@@ -40,21 +41,21 @@ pub(super) enum Kind {
     Restriction {
         form: ObjectRestriction,
         property: Option<ObjectPropertyExpression>,
-        filler: Option<ClassExpression>,
+        filler: Option<Box<ClassExpression>>,
     },
     Annotation {
         property: Option<Iri<String>>,
-        value: Option<AnnotationValue>,
+        value: Option<Box<AnnotationValue>>,
     },
     AnnotationAssertion {
         property: Option<Iri<String>>,
-        subject: Option<AnnotationSubject>,
-        value: Option<AnnotationValue>,
+        subject: Option<Box<AnnotationSubject>>,
+        value: Option<Box<AnnotationValue>>,
     },
     AnnotationRelation(AnnotationRelation, [Option<Iri<String>>; 2]),
     ValueRestriction {
         property: Option<ObjectPropertyExpression>,
-        individual: Option<Individual>,
+        individual: Option<Box<Individual>>,
     },
     SelfRestriction(Option<ObjectPropertyExpression>),
     DataValueRestriction(Option<Iri<String>>, Option<Box<OwlLiteral>>),
@@ -72,10 +73,10 @@ pub(super) enum Kind {
     DataAssertion(
         bool,
         Option<Iri<String>>,
-        Option<Individual>,
+        Option<Box<Individual>>,
         Option<Box<OwlLiteral>>,
     ),
-    DataPropertyDomain(Option<Iri<String>>, Option<ClassExpression>),
+    DataPropertyDomain(Option<Iri<String>>, Option<Box<ClassExpression>>),
     FunctionalDataProperty(Option<Iri<String>>),
     DataRelation(DataRelationAxiom, Vec<Iri<String>>),
     RangeAxiom {
@@ -95,7 +96,7 @@ pub(super) enum Kind {
     AnnotationProperty(Iri<String>),
     AnnotationValue(AnnotationValue),
     TextValue(TextKind, String),
-    ClassAssertion(Option<ClassExpression>, Option<Individual>),
+    ClassAssertion(Option<Box<ClassExpression>>, Option<Box<Individual>>),
     ObjectEnumeration(Vec<Individual>),
     Properties(PropertyAxiom),
     PropertyChain(Vec<ObjectPropertyExpression>),

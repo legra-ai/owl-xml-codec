@@ -1,13 +1,12 @@
 //! Per-event encoder: escaping, IRIs, annotations, individuals and literals.
 
-use iri_namespace::Abbreviation;
-use iri_rfc3987::{Iri, IriRef};
+use iri_rfc3987::Iri;
 use owl_structural_model::{
     Annotation, AnnotationValue, BlankNodeId, ClassExpression, EntityKind, Individual,
     ObjectPropertyExpression,
 };
 
-use super::{limits::WriteError, node_id::NodeId};
+use super::{limits::WriteError, node_id::NodeId, verified_iri::VerifiedIri};
 use crate::{document::check_text, prefix_table::PrefixTable};
 
 pub(super) struct Encoder<'p> {
@@ -17,6 +16,7 @@ pub(super) struct Encoder<'p> {
     pub(super) reserved: usize,
     pub(super) blank_scope: Option<Iri<String>>,
     pub(super) prefixes: &'p PrefixTable,
+    pub(super) verified: &'p mut VerifiedIri,
 }
 
 impl Encoder<'_> {
@@ -34,21 +34,28 @@ impl Encoder<'_> {
     }
 
     fn escaped(&mut self, text: &str) -> Result<(), WriteError> {
-        // Append bounded fragments directly: do not allocate an expanded temporary.
-        for c in text.chars() {
-            match c {
-                '&' => self.append("&amp;")?,
-                '<' => self.append("&lt;")?,
-                '>' => self.append("&gt;")?,
-                '\"' => self.append("&quot;")?,
-                '\'' => self.append("&apos;")?,
-                _ => {
-                    let mut bytes = [0; 4];
-                    self.append(c.encode_utf8(&mut bytes))?;
-                }
-            }
+        // Copy each run without markup characters in one piece and append
+        // the references between runs: no expanded temporary is allocated.
+        let mut rest = text;
+        while let Some(at) = rest.find(['&', '<', '>', '"', '\'']) {
+            self.append(&rest[..at])?;
+            self.append(match rest.as_bytes()[at] {
+                b'&' => "&amp;",
+                b'<' => "&lt;",
+                b'>' => "&gt;",
+                b'"' => "&quot;",
+                _ => "&apos;",
+            })?;
+            rest = &rest[at + 1..];
         }
-        Ok(())
+        self.append(rest)
+    }
+
+    /// Append `prefix:local`, escaped.
+    fn prefixed_name(&mut self, prefix: &str, local: &str) -> Result<(), WriteError> {
+        self.escaped(prefix)?;
+        self.append(":")?;
+        self.escaped(local)
     }
 
     pub(super) fn attribute(&mut self, name: &str, value: &str) -> Result<(), WriteError> {
@@ -74,18 +81,7 @@ impl Encoder<'_> {
     pub(super) fn iri(&mut self, iri: &Iri<String>) -> Result<(), WriteError> {
         let value = iri.as_str();
         self.check_size(value.len())?;
-        check_text(value).map_err(|_| WriteError::Unsupported("XML character"))?;
-        // Relative resolution cannot use the caller's document base here.
-        // An absolute reference may still have dot segments removed by the
-        // resolver. Refuse that transformation instead of changing identity.
-        let base = Iri::parse("urn:owl-xml:base").expect("valid static absolute IRI");
-        let resolved = IriRef::parse(value)
-            .map_err(|_| WriteError::IriResolution)?
-            .resolve_against(&base)
-            .map_err(|_| WriteError::IriResolution)?;
-        if resolved.as_str() != value {
-            return Err(WriteError::IriResolution);
-        }
+        self.verified.verify(value)?;
         self.escaped(value)
     }
 
@@ -100,12 +96,12 @@ impl Encoder<'_> {
             EntityKind::NamedIndividual => "NamedIndividual",
         })?;
         match self.prefixes.abbreviate(iri) {
-            abbreviation @ Abbreviation::Prefixed { .. } => {
-                self.attribute("abbreviatedIRI", &PrefixTable::render(&abbreviation))?;
+            Some((prefix, local)) => {
+                self.append(" abbreviatedIRI=\"")?;
+                self.prefixed_name(prefix, local)?;
+                self.append("\"")?;
             }
-            Abbreviation::Relative(_) | Abbreviation::Full { .. } => {
-                self.iri_attribute("IRI", iri)?;
-            }
+            None => self.iri_attribute("IRI", iri)?,
         }
         self.append("/>")
     }
@@ -138,9 +134,9 @@ impl Encoder<'_> {
     }
 
     pub(super) fn annotation_iri(&mut self, value: &Iri<String>) -> Result<(), WriteError> {
-        if let abbreviation @ Abbreviation::Prefixed { .. } = self.prefixes.abbreviate(value) {
+        if let Some((prefix, local)) = self.prefixes.abbreviate(value) {
             self.append("<AbbreviatedIRI>")?;
-            self.escaped(&PrefixTable::render(&abbreviation))?;
+            self.prefixed_name(prefix, local)?;
             return self.append("</AbbreviatedIRI>");
         }
         self.append("<IRI>")?;

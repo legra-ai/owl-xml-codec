@@ -5,6 +5,7 @@ use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use super::encoder::Encoder;
 use super::limits::{WriteError, WriteLimits};
+use super::verified_iri::VerifiedIri;
 use crate::{
     OntologyEvent,
     document::{OWL, Phase},
@@ -28,6 +29,10 @@ pub struct OwlXmlWriter<W> {
     prefixes: PrefixTable,
     stopped: bool,
     blank_scope: Option<Iri<String>>,
+    // bounded: one encoded event, capped by `WriteLimits::event_bytes`;
+    // kept between events so that encoding reuses its allocation.
+    buffer: Vec<u8>,
+    verified: VerifiedIri,
 }
 
 impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
@@ -39,20 +44,50 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
             prefixes: PrefixTable::new(limits.prefixes),
             stopped: false,
             blank_scope: None,
+            buffer: Vec::new(),
+            verified: VerifiedIri::default(),
         }
     }
 
     /// Validate and write one event, awaiting the sink before returning.
     pub async fn write_event(&mut self, event: &OntologyEvent) -> Result<(), WriteError> {
         self.check_stopped()?;
+        let had_scope = self.blank_scope.is_some();
         let mut output = Encoder {
-            bytes: Vec::new(),
+            bytes: std::mem::take(&mut self.buffer),
             limit: self.limits.event_bytes.get(),
             reserved: 0,
-            blank_scope: self.blank_scope.clone(),
+            blank_scope: self.blank_scope.take(),
             prefixes: &self.prefixes,
+            verified: &mut self.verified,
         };
-        let next = match (&self.stage, event) {
+        output.bytes.clear();
+        let encoded = Self::encode(&self.stage, event, &mut output);
+        let Encoder {
+            bytes, blank_scope, ..
+        } = output;
+        // Only an event that is written may fix the blank-node scope.
+        self.blank_scope = blank_scope.filter(|_| had_scope || encoded.is_ok());
+        let delivered = match encoded {
+            Ok(next) => self.deliver(&bytes, false).await.map(|()| next),
+            Err(error) => Err(error),
+        };
+        self.buffer = bytes;
+        let next = delivered?;
+        if let OntologyEvent::Prefix { name, iri } = event {
+            self.prefixes.declare(name.clone(), iri.clone())?;
+        }
+        self.stage = Stage::Members(next);
+        Ok(())
+    }
+
+    /// Encode one event in document order, returning the phase it enters.
+    fn encode(
+        stage: &Stage,
+        event: &OntologyEvent,
+        output: &mut Encoder<'_>,
+    ) -> Result<Phase, WriteError> {
+        Ok(match (stage, event) {
             (Stage::Header, OntologyEvent::Ontology(id)) => {
                 output.append("<Ontology")?;
                 output.attribute("xmlns", OWL)?;
@@ -67,7 +102,7 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
             }
             (Stage::Members(Phase::Prefix), OntologyEvent::Prefix { name, iri }) => {
                 output.check_size(name.as_str().len())?;
-                self.prefixes.check(name)?;
+                output.prefixes.check(name)?;
                 output.append("<Prefix")?;
                 output.attribute("name", name.as_str())?;
                 output.iri_attribute("IRI", iri)?;
@@ -93,17 +128,7 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
                 Phase::Axiom
             }
             _ => return Err(WriteError::Order),
-        };
-        let Encoder {
-            bytes, blank_scope, ..
-        } = output;
-        self.deliver(&bytes, false).await?;
-        self.blank_scope = blank_scope;
-        if let OntologyEvent::Prefix { name, iri } = event {
-            self.prefixes.declare(name.clone(), iri.clone())?;
-        }
-        self.stage = Stage::Members(next);
-        Ok(())
+        })
     }
 
     /// Close the ontology element and flush the sink.

@@ -24,14 +24,21 @@ impl Encoder<'_> {
                 bytes: Vec::new(),
                 limit: self.limit,
                 reserved: self.bytes.len(),
-                blank_scope: self.blank_scope.clone(),
+                blank_scope: self.blank_scope.take(),
                 prefixes: self.prefixes,
+                verified: &mut *self.verified,
             };
-            for value in axiom.annotations().as_slice() {
-                annotation.annotation(value, 1)?;
-            }
-            self.blank_scope = annotation.blank_scope;
-            self.bytes.splice(close..close, annotation.bytes);
+            let written = axiom
+                .annotations()
+                .as_slice()
+                .iter()
+                .try_for_each(|value| annotation.annotation(value, 1));
+            let Encoder {
+                bytes, blank_scope, ..
+            } = annotation;
+            self.blank_scope = blank_scope;
+            written?;
+            self.bytes.splice(close..close, bytes);
         }
         Ok(())
     }

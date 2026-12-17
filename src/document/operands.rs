@@ -5,19 +5,17 @@ use owl_structural_model::{AnnotationValue, BlankNodeId, Cardinality, Individual
 
 use super::attributes::*;
 use super::frame::*;
-use crate::{
-    Error,
-    prefix_table::{NcName, PrefixTable},
-};
+use super::terms::Terms;
+use crate::{Error, prefix_table::NcName};
 
 pub(super) fn class_expression(
     tag: &str,
-    attrs: &mut Attributes,
+    attrs: &mut Attributes<'_>,
     base: &Iri<String>,
-    prefixes: &PrefixTable,
+    terms: &mut Terms,
 ) -> Result<Kind, Error> {
     match tag {
-        "Class" => Ok(Kind::NamedClass(entity_iri(attrs, base, prefixes)?)),
+        "Class" => Ok(Kind::NamedClass(terms.entity_iri(attrs, base)?)),
         "ObjectIntersectionOf" => Ok(Kind::BooleanClass(
             BooleanOperator::Intersection,
             Vec::new(),
@@ -51,7 +49,7 @@ pub(super) fn class_expression(
         | "DataMinCardinality"
         | "DataMaxCardinality"
         | "DataExactCardinality" => {
-            let raw = attrs.required("cardinality")?;
+            let raw = attrs.required(AttributeName::Cardinality)?;
             let cardinality = cardinality_attribute(&raw)?;
             let form = match tag {
                 "ObjectMinCardinality" | "DataMinCardinality" => {
@@ -91,12 +89,12 @@ fn cardinality_attribute(raw: &str) -> Result<Cardinality, Error> {
 
 pub(super) fn data_range_frame(
     tag: &str,
-    attrs: &mut Attributes,
+    attrs: &mut Attributes<'_>,
     base: &Iri<String>,
-    prefixes: &PrefixTable,
+    terms: &mut Terms,
 ) -> Result<Kind, Error> {
     match tag {
-        "Datatype" => Ok(Kind::NamedRange(entity_iri(attrs, base, prefixes)?)),
+        "Datatype" => Ok(Kind::NamedRange(terms.entity_iri(attrs, base)?)),
         "DataIntersectionOf" => Ok(Kind::CompoundRange(
             BooleanOperator::Intersection,
             Vec::new(),
@@ -111,41 +109,45 @@ pub(super) fn data_range_frame(
 
 pub(super) fn individual_frame(
     tag: &str,
-    attrs: &mut Attributes,
+    attrs: &mut Attributes<'_>,
     base: &Iri<String>,
-    prefixes: &PrefixTable,
+    terms: &mut Terms,
     scope: Option<&Iri<String>>,
 ) -> Result<Kind, Error> {
     let individual = match tag {
-        "NamedIndividual" => Individual::Named(entity_iri(attrs, base, prefixes)?),
+        "NamedIndividual" => Individual::Named(terms.entity_iri(attrs, base)?),
         "AnonymousIndividual" => Individual::Anonymous(scoped_blank(attrs, scope)?),
         _ => return Err(Error::Syntax("expected individual")),
     };
     Ok(Kind::Individual(individual))
 }
 
-fn scoped_blank(attrs: &mut Attributes, scope: Option<&Iri<String>>) -> Result<BlankNodeId, Error> {
+fn scoped_blank(
+    attrs: &mut Attributes<'_>,
+    scope: Option<&Iri<String>>,
+) -> Result<BlankNodeId, Error> {
     let scope = scope.ok_or(Error::Unsupported(
         "anonymous individual requires caller scope",
     ))?;
-    let label = attrs.required("nodeID")?;
+    let label = attrs.required(AttributeName::NodeId)?;
     if !NcName::is_valid(&label) {
         return Err(Error::Syntax("nodeID must be an XML NCName"));
     }
-    BlankNodeId::try_new(scope.clone(), label)
+    BlankNodeId::try_new(scope.clone(), label.into_owned())
         .map_err(|_| Error::Syntax("invalid anonymous nodeID"))
 }
 
 pub(super) fn annotation_value_frame(
     tag: &str,
-    attrs: &mut Attributes,
+    attrs: &mut Attributes<'_>,
     base: &Iri<String>,
+    terms: &mut Terms,
     blank_node_scope: Option<&Iri<String>>,
 ) -> Result<Kind, Error> {
     match tag {
         "IRI" => Ok(Kind::TextValue(TextKind::Iri, String::new())),
         "AbbreviatedIRI" => Ok(Kind::TextValue(TextKind::AbbreviatedIri, String::new())),
-        "Literal" => literal_frame(attrs, base),
+        "Literal" => terms.literal_frame(attrs, base),
         "AnonymousIndividual" => Ok(Kind::AnnotationValue(AnnotationValue::AnonymousIndividual(
             scoped_blank(attrs, blank_node_scope)?,
         ))),
@@ -155,13 +157,13 @@ pub(super) fn annotation_value_frame(
 
 pub(super) fn property_expression(
     tag: &str,
-    attrs: &mut Attributes,
+    attrs: &mut Attributes<'_>,
     base: &Iri<String>,
-    prefixes: &PrefixTable,
+    terms: &mut Terms,
 ) -> Result<Kind, Error> {
     match tag {
         "ObjectInverseOf" => Ok(Kind::InverseProperty(None)),
-        "ObjectProperty" => entity_iri(attrs, base, prefixes).map(Kind::NamedProperty),
+        "ObjectProperty" => terms.entity_iri(attrs, base).map(Kind::NamedProperty),
         _ => Err(Error::Syntax("expected object property expression")),
     }
 }

@@ -1,6 +1,5 @@
 //! Closing frames for property, restriction, annotation and entity constructs.
 
-use iri_rfc3987::Iri;
 use owl_structural_model::{
     Annotation, AnnotationValue, Axiom, AxiomAnnotations, ClassExpression, ObjectPropertyChain,
     ObjectPropertyExpression, OwlLiteral, SubObjectPropertyExpression,
@@ -17,21 +16,20 @@ impl Machine {
     pub(super) fn close_remaining(
         &mut self,
         kind: Kind,
-        base: Iri<String>,
         annotations: AxiomAnnotations,
-    ) -> Result<Option<OntologyEvent>, Error> {
+    ) -> Result<(), Error> {
         let event = match kind {
             Kind::Properties(axiom) => OntologyEvent::Axiom(Box::new(axiom.finish()?)),
             Kind::ValueRestriction {
                 property: Some(property),
                 individual: Some(individual),
             } => {
-                self.push_class(ClassExpression::object_has_value(property, individual))?;
-                return Ok(None);
+                self.push_class(ClassExpression::object_has_value(property, *individual))?;
+                return Ok(());
             }
             Kind::SelfRestriction(Some(property)) => {
                 self.push_class(ClassExpression::object_has_self(property))?;
-                return Ok(None);
+                return Ok(());
             }
             Kind::ValueRestriction { .. } | Kind::SelfRestriction(None) => {
                 return Err(Error::Syntax(
@@ -45,27 +43,39 @@ impl Machine {
             } => {
                 let expression = match (form, filler) {
                     (ObjectRestriction::Some, Some(filler)) => {
-                        ClassExpression::object_some_values_from(property, filler)
+                        ClassExpression::object_some_values_from(property, *filler)
                     }
                     (ObjectRestriction::All, Some(filler)) => {
-                        ClassExpression::object_all_values_from(property, filler)
+                        ClassExpression::object_all_values_from(property, *filler)
                     }
                     (
                         ObjectRestriction::Cardinality(CardinalityRestriction::Min(cardinality)),
                         filler,
-                    ) => ClassExpression::object_min_cardinality(cardinality, property, filler),
+                    ) => ClassExpression::object_min_cardinality(
+                        cardinality,
+                        property,
+                        filler.map(|filler| *filler),
+                    ),
                     (
                         ObjectRestriction::Cardinality(CardinalityRestriction::Max(cardinality)),
                         filler,
-                    ) => ClassExpression::object_max_cardinality(cardinality, property, filler),
+                    ) => ClassExpression::object_max_cardinality(
+                        cardinality,
+                        property,
+                        filler.map(|filler| *filler),
+                    ),
                     (
                         ObjectRestriction::Cardinality(CardinalityRestriction::Exact(cardinality)),
                         filler,
-                    ) => ClassExpression::object_exact_cardinality(cardinality, property, filler),
+                    ) => ClassExpression::object_exact_cardinality(
+                        cardinality,
+                        property,
+                        filler.map(|filler| *filler),
+                    ),
                     _ => return Err(Error::Syntax("restriction requires a class filler")),
                 };
                 self.push_class(expression)?;
-                return Ok(None);
+                return Ok(());
             }
             Kind::Restriction { .. } => {
                 return Err(Error::Syntax("restriction requires property then filler"));
@@ -74,18 +84,17 @@ impl Machine {
                 property: Some(property),
                 value: Some(value),
             } => {
-                let annotation = Annotation::new(property, value).with_annotations(annotations);
+                let annotation = Annotation::new(property, *value).with_annotations(annotations);
                 let parent = self
                     .frames
                     .last_mut()
                     .ok_or(Error::Syntax("annotation outside ontology"))?;
                 if matches!(parent.kind, Kind::Root(_)) {
-                    return Ok(Some(OntologyEvent::OntologyAnnotation(Box::new(
-                        annotation,
-                    ))));
+                    self.output = Some(OntologyEvent::OntologyAnnotation(Box::new(annotation)));
+                    return Ok(());
                 }
                 parent.annotations.push(annotation);
-                return Ok(None);
+                return Ok(());
             }
             Kind::Annotation { .. } => return Err(Error::Syntax("incomplete annotation")),
             Kind::AnnotationAssertion {
@@ -93,7 +102,7 @@ impl Machine {
                 subject: Some(subject),
                 value: Some(value),
             } => OntologyEvent::Axiom(Box::new(Axiom::annotation_assertion(
-                property, subject, value,
+                property, *subject, *value,
             ))),
             Kind::AnnotationRelation(form, [Some(first), Some(second)]) => {
                 let axiom = match form {
@@ -122,18 +131,15 @@ impl Machine {
                     ) => *slot = Some(property),
                     _ => return Err(Error::Syntax("unexpected annotation property")),
                 }
-                return Ok(None);
+                return Ok(());
             }
             Kind::TextValue(kind, text) => {
                 let value = match kind {
-                    TextKind::Iri => AnnotationValue::Iri(resolve(&text, &base)?),
+                    TextKind::Iri => {
+                        AnnotationValue::Iri(self.terms.resolve(&text, self.bases.current())?)
+                    }
                     TextKind::AbbreviatedIri => {
-                        let mut attrs = Attributes::default();
-                        attrs.0.insert(
-                            "abbreviatedIRI".to_owned(),
-                            text.trim_matches(xml_space).to_owned(),
-                        );
-                        AnnotationValue::Iri(entity_iri(&mut attrs, &base, &self.prefixes)?)
+                        AnnotationValue::Iri(self.terms.expand(text.trim_matches(xml_space))?)
                     }
                     TextKind::Literal { datatype, language } => {
                         let literal = match (datatype, language) {
@@ -169,11 +175,11 @@ impl Machine {
                     }
                     _ => self.push_annotation_value(value)?,
                 }
-                return Ok(None);
+                return Ok(());
             }
             Kind::AnnotationValue(value) => {
                 self.push_annotation_value(value)?;
-                return Ok(None);
+                return Ok(());
             }
             Kind::PropertyChain(members) => {
                 let chain = ObjectPropertyChain::try_new(members)
@@ -186,11 +192,11 @@ impl Machine {
                     ));
                 };
                 *slot = Some(SubObjectPropertyExpression::Chain(chain));
-                return Ok(None);
+                return Ok(());
             }
             Kind::InverseProperty(Some(iri)) => {
                 self.push_property(ObjectPropertyExpression::inverse_of(iri))?;
-                return Ok(None);
+                return Ok(());
             }
             Kind::InverseProperty(None) => {
                 return Err(Error::Syntax("missing named property in ObjectInverseOf"));
@@ -203,7 +209,7 @@ impl Machine {
                 } else {
                     self.push_property(ObjectPropertyExpression::named(iri))?;
                 }
-                return Ok(None);
+                return Ok(());
             }
             Kind::Entity(entity) => {
                 match self.frames.last_mut().map(|frame| &mut frame.kind) {
@@ -236,15 +242,11 @@ impl Machine {
                     ) => *slot = Some(entity.iri().clone()),
                     _ => return Err(Error::Syntax("entity outside axiom")),
                 }
-                return Ok(None);
+                return Ok(());
             }
             _ => unreachable!("Machine::close handles every other frame kind"),
         };
-        Ok(Some(match event {
-            OntologyEvent::Axiom(axiom) => {
-                OntologyEvent::Axiom(Box::new(axiom.with_annotations(annotations)))
-            }
-            other => other,
-        }))
+        self.emit(event, annotations);
+        Ok(())
     }
 }

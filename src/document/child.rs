@@ -7,16 +7,17 @@ use super::attributes::*;
 use super::frame::*;
 use super::operands::*;
 use super::property_axiom::*;
-use crate::{Config, Error, prefix_table::PrefixTable};
+use super::terms::Terms;
+use crate::{Config, Error};
 
 impl Kind {
     /// Classify a child element of this frame, without the frame stack.
     pub(super) fn child(
         &mut self,
         local: &str,
-        attrs: &mut Attributes,
+        attrs: &mut Attributes<'_>,
         base: &Iri<String>,
-        prefixes: &PrefixTable,
+        terms: &mut Terms,
         config: &Config,
     ) -> Result<Kind, Error> {
         let complement_full = matches!(self, Kind::CompoundRange(BooleanOperator::Complement, operands) if !operands.is_empty());
@@ -31,33 +32,23 @@ impl Kind {
                     "Datatype" => EntityKind::Datatype,
                     _ => return Err(Error::Unsupported("declaration operand")),
                 };
-                let iri = entity_iri(attrs, base, prefixes)?;
+                let iri = terms.entity_iri(attrs, base)?;
                 Kind::Entity(Entity::new(kind, iri))
             }
             Kind::IndividualRelation { members, .. } => {
                 if members.len() == 1024 {
                     return Err(Error::IndividualOperandLimit { limit: 1024 });
                 }
-                individual_frame(
-                    local,
-                    attrs,
-                    base,
-                    prefixes,
-                    config.blank_node_scope.as_ref(),
-                )?
+                individual_frame(local, attrs, base, terms, config.blank_node_scope.as_ref())?
             }
             Kind::DataAssertion(_, None, None, None) if local == "DataProperty" => Kind::Entity(
-                Entity::new(EntityKind::DataProperty, entity_iri(attrs, base, prefixes)?),
+                Entity::new(EntityKind::DataProperty, terms.entity_iri(attrs, base)?),
             ),
-            Kind::DataAssertion(_, Some(_), None, None) => individual_frame(
-                local,
-                attrs,
-                base,
-                prefixes,
-                config.blank_node_scope.as_ref(),
-            )?,
+            Kind::DataAssertion(_, Some(_), None, None) => {
+                individual_frame(local, attrs, base, terms, config.blank_node_scope.as_ref())?
+            }
             Kind::DataAssertion(_, Some(_), Some(_), None) if local == "Literal" => {
-                literal_frame(attrs, base)?
+                terms.literal_frame(attrs, base)?
             }
             Kind::DataAssertion(..) => {
                 return Err(Error::Syntax(
@@ -73,7 +64,7 @@ impl Kind {
                 }
                 Kind::Entity(Entity::new(
                     EntityKind::DataProperty,
-                    entity_iri(attrs, base, prefixes)?,
+                    terms.entity_iri(attrs, base)?,
                 ))
             }
             Kind::RangeAxiom {
@@ -87,44 +78,42 @@ impl Kind {
                 ) {
                     return Err(Error::Syntax("invalid head operand for range axiom"));
                 }
-                Kind::Entity(Entity::new(*head_kind, entity_iri(attrs, base, prefixes)?))
+                Kind::Entity(Entity::new(*head_kind, terms.entity_iri(attrs, base)?))
             }
             Kind::RangeAxiom { range: None, .. } | Kind::CompoundRange(..) => {
                 if complement_full {
                     return Err(Error::Syntax("DataComplementOf requires one operand"));
                 }
-                data_range_frame(local, attrs, base, prefixes)?
+                data_range_frame(local, attrs, base, terms)?
             }
             Kind::DataRangeRestriction { range: None, .. } if local == "DataProperty" => {
                 Kind::Entity(Entity::new(
                     EntityKind::DataProperty,
-                    entity_iri(attrs, base, prefixes)?,
+                    terms.entity_iri(attrs, base)?,
                 ))
             }
             Kind::DataRangeRestriction {
                 properties,
                 range: None,
                 ..
-            } if !properties.is_empty() => data_range_frame(local, attrs, base, prefixes)?,
+            } if !properties.is_empty() => data_range_frame(local, attrs, base, terms)?,
             Kind::DataRangeRestriction { .. } => {
                 return Err(Error::Syntax(
                     "expected data properties followed by one data range",
                 ));
             }
             Kind::DataCardinality(_, None, None) if local == "DataProperty" => Kind::Entity(
-                Entity::new(EntityKind::DataProperty, entity_iri(attrs, base, prefixes)?),
+                Entity::new(EntityKind::DataProperty, terms.entity_iri(attrs, base)?),
             ),
-            Kind::DataCardinality(_, Some(_), None) => {
-                data_range_frame(local, attrs, base, prefixes)?
-            }
+            Kind::DataCardinality(_, Some(_), None) => data_range_frame(local, attrs, base, terms)?,
             Kind::DataCardinality(..) => {
                 return Err(Error::Syntax("expected data property and optional range"));
             }
             Kind::DataValueRestriction(None, None) if local == "DataProperty" => Kind::Entity(
-                Entity::new(EntityKind::DataProperty, entity_iri(attrs, base, prefixes)?),
+                Entity::new(EntityKind::DataProperty, terms.entity_iri(attrs, base)?),
             ),
             Kind::DataValueRestriction(Some(_), None) if local == "Literal" => {
-                literal_frame(attrs, base)?
+                terms.literal_frame(attrs, base)?
             }
             Kind::DataValueRestriction(..) => {
                 return Err(Error::Syntax(
@@ -133,21 +122,26 @@ impl Kind {
             }
             Kind::DatatypeRestriction(None, _) if local == "Datatype" => Kind::Entity(Entity::new(
                 EntityKind::Datatype,
-                entity_iri(attrs, base, prefixes)?,
+                terms.entity_iri(attrs, base)?,
             )),
             Kind::DatatypeRestriction(Some(_), _) if local == "FacetRestriction" => {
-                Kind::FacetRestriction(resolve(&attrs.required("facet")?, base)?, None)
+                Kind::FacetRestriction(
+                    terms.resolve(&attrs.required(AttributeName::Facet)?, base)?,
+                    None,
+                )
             }
             Kind::DatatypeRestriction(..) => {
                 return Err(Error::Syntax(
                     "expected datatype followed by facet restrictions",
                 ));
             }
-            Kind::FacetRestriction(_, None) if local == "Literal" => literal_frame(attrs, base)?,
+            Kind::FacetRestriction(_, None) if local == "Literal" => {
+                terms.literal_frame(attrs, base)?
+            }
             Kind::FacetRestriction(..) => {
                 return Err(Error::Syntax("expected one facet literal"));
             }
-            Kind::DataEnumeration(_) if local == "Literal" => literal_frame(attrs, base)?,
+            Kind::DataEnumeration(_) if local == "Literal" => terms.literal_frame(attrs, base)?,
             Kind::DataEnumeration(_) => {
                 return Err(Error::Syntax("expected DataOneOf literal"));
             }
@@ -159,7 +153,7 @@ impl Kind {
             {
                 Kind::Entity(Entity::new(
                     EntityKind::DataProperty,
-                    entity_iri(attrs, base, prefixes)?,
+                    terms.entity_iri(attrs, base)?,
                 ))
             }
             Kind::DataPropertyDomain(Some(_), None) | Kind::ClassAssertion(None, None) => {
@@ -174,7 +168,7 @@ impl Kind {
                 ) {
                     return Err(Error::Syntax("expected class expression"));
                 }
-                class_expression(local, attrs, base, prefixes)?
+                class_expression(local, attrs, base, terms)?
             }
             Kind::DataPropertyDomain(..) | Kind::FunctionalDataProperty(..) => {
                 return Err(Error::Syntax("invalid data property axiom operand"));
@@ -185,54 +179,46 @@ impl Kind {
             | Kind::ValueRestriction {
                 property: Some(_),
                 individual: None,
-            } => individual_frame(
-                local,
-                attrs,
-                base,
-                prefixes,
-                config.blank_node_scope.as_ref(),
-            )?,
+            } => individual_frame(local, attrs, base, terms, config.blank_node_scope.as_ref())?,
             Kind::Key { class: None, .. } => match local {
                 "ObjectProperty" | "ObjectInverseOf" | "DataProperty" => {
                     return Err(Error::Syntax("HasKey starts with a class expression"));
                 }
-                tag => class_expression(tag, attrs, base, prefixes)?,
+                tag => class_expression(tag, attrs, base, terms)?,
             },
             Kind::Key { data, .. } => match local {
                 "DataProperty" => Kind::Entity(Entity::new(
                     EntityKind::DataProperty,
-                    entity_iri(attrs, base, prefixes)?,
+                    terms.entity_iri(attrs, base)?,
                 )),
-                tag if data.is_empty() => property_expression(tag, attrs, base, prefixes)?,
+                tag if data.is_empty() => property_expression(tag, attrs, base, terms)?,
                 _ => return Err(Error::Syntax("expected HasKey data property")),
             },
             Kind::Classes(form, operands) => {
                 form.check_operand_limit(operands.len(), config.max_class_operands)?;
-                class_expression(local, attrs, base, prefixes)?
+                class_expression(local, attrs, base, terms)?
             }
             Kind::BooleanClass(operator, operands) => {
                 if matches!(operator, BooleanOperator::Complement) && !operands.is_empty() {
                     return Err(Error::Syntax("ObjectComplementOf requires one operand"));
                 }
-                class_expression(local, attrs, base, prefixes)?
+                class_expression(local, attrs, base, terms)?
             }
             Kind::Properties(PropertyAxiom::ClassRelation {
                 property: Some(_),
                 class: None,
                 ..
-            }) => class_expression(local, attrs, base, prefixes)?,
+            }) => class_expression(local, attrs, base, terms)?,
             Kind::ValueRestriction { property: None, .. } | Kind::SelfRestriction(None) => {
-                property_expression(local, attrs, base, prefixes)?
+                property_expression(local, attrs, base, terms)?
             }
             Kind::ValueRestriction { .. } | Kind::SelfRestriction(_) => {
                 return Err(Error::Syntax("invalid has-value or has-self operands"));
             }
             Kind::Restriction { property: None, .. } => {
-                property_expression(local, attrs, base, prefixes)?
+                property_expression(local, attrs, base, terms)?
             }
-            Kind::Restriction { filler: None, .. } => {
-                class_expression(local, attrs, base, prefixes)?
-            }
+            Kind::Restriction { filler: None, .. } => class_expression(local, attrs, base, terms)?,
             Kind::Restriction { .. } => {
                 return Err(Error::Syntax("too many restriction operands"));
             }
@@ -242,20 +228,20 @@ impl Kind {
             | Kind::AnnotationRelation(AnnotationRelation::Sub, [Some(_), None])
                 if local == "AnnotationProperty" =>
             {
-                Kind::AnnotationProperty(entity_iri(attrs, base, prefixes)?)
+                Kind::AnnotationProperty(terms.entity_iri(attrs, base)?)
             }
             Kind::AnnotationRelation(
                 AnnotationRelation::Domain | AnnotationRelation::Range,
                 [Some(_), None],
             ) if matches!(local, "IRI" | "AbbreviatedIRI") => {
-                annotation_value_frame(local, attrs, base, None)?
+                annotation_value_frame(local, attrs, base, terms, None)?
             }
             Kind::AnnotationAssertion {
                 property: Some(_),
                 subject: None,
                 ..
             } if local != "Literal" => {
-                annotation_value_frame(local, attrs, base, config.blank_node_scope.as_ref())?
+                annotation_value_frame(local, attrs, base, terms, config.blank_node_scope.as_ref())?
             }
             Kind::Annotation {
                 property: Some(_),
@@ -265,7 +251,9 @@ impl Kind {
                 property: Some(_),
                 subject: Some(_),
                 value: None,
-            } => annotation_value_frame(local, attrs, base, config.blank_node_scope.as_ref())?,
+            } => {
+                annotation_value_frame(local, attrs, base, terms, config.blank_node_scope.as_ref())?
+            }
             Kind::Annotation { .. }
             | Kind::AnnotationAssertion { .. }
             | Kind::AnnotationRelation(..) => {
@@ -285,7 +273,7 @@ impl Kind {
                     {
                         Kind::PropertyChain(Vec::new())
                     }
-                    _ => property_expression(tag, attrs, base, prefixes)?,
+                    _ => property_expression(tag, attrs, base, terms)?,
                 }
             }
             Kind::PropertyChain(members) => {
@@ -293,10 +281,10 @@ impl Kind {
                 if members.len() == limit {
                     return Err(Error::PropertyChainLimit { limit });
                 }
-                property_expression(local, attrs, base, prefixes)?
+                property_expression(local, attrs, base, terms)?
             }
             Kind::InverseProperty(None) if local == "ObjectProperty" => {
-                Kind::NamedProperty(entity_iri(attrs, base, prefixes)?)
+                Kind::NamedProperty(terms.entity_iri(attrs, base)?)
             }
             Kind::InverseProperty(_) => {
                 return Err(Error::Syntax("ObjectInverseOf expects one named property"));

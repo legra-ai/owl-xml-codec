@@ -5,14 +5,15 @@ use owl_structural_model::{
     ObjectPropertyExpression, OntologyId,
 };
 use quick_xml::events::BytesStart;
-use quick_xml::name::{NamespaceResolver, ResolveResult};
+use quick_xml::name::NamespaceResolver;
 
 use super::attributes::*;
+use super::bases::Bases;
+use super::element_names::ElementNames;
 use super::frame::*;
 use super::property_axiom::*;
-use crate::{
-    Config, Error, OntologyEvent, local_entities::LocalEntities, prefix_table::PrefixTable,
-};
+use super::terms::{Terms, resolve};
+use crate::{Config, Error, OntologyEvent, local_entities::LocalEntities};
 
 pub(crate) struct Machine {
     pub(crate) config: Config,
@@ -20,53 +21,83 @@ pub(crate) struct Machine {
     // bounded: one frame per open element, capped by the nesting depth limit;
     // frames hold the one axiom under construction, capped by the axiom node limit.
     pub(super) frames: Vec<Frame>,
-    pub(super) prefixes: PrefixTable,
+    pub(super) terms: Terms,
+    pub(super) bases: Bases,
     pub(super) axiom_nodes: usize,
+    element_names: ElementNames,
+    /// The ontology event completed by the last XML event, if any.
+    pub(crate) output: Option<OntologyEvent>,
 }
 
 impl Machine {
     pub(crate) fn new(config: Config) -> Self {
         Self {
-            prefixes: PrefixTable::new(config.max_prefixes),
+            terms: Terms::new(config.max_prefixes),
+            bases: Bases::new(config.base.clone()),
             config,
             root_found: false,
             frames: Vec::new(),
             axiom_nodes: 0,
+            element_names: ElementNames::default(),
+            output: None,
         }
     }
 
+    /// Open a start tag's element.
     pub(crate) fn start(
         &mut self,
         resolver: &mut NamespaceResolver,
         element: &BytesStart<'_>,
         entities: Option<&LocalEntities>,
-    ) -> Result<Option<OntologyEvent>, Error> {
+    ) -> Result<(), Error> {
+        let frame = self.open(resolver, element, entities)?;
+        self.frames.push(frame);
+        Ok(())
+    }
+
+    /// Open and close an empty-element tag's element, without stacking it.
+    pub(crate) fn empty(
+        &mut self,
+        resolver: &mut NamespaceResolver,
+        element: &BytesStart<'_>,
+        entities: Option<&LocalEntities>,
+    ) -> Result<(), Error> {
+        let frame = self.open(resolver, element, entities)?;
+        self.finish(frame, resolver)
+    }
+
+    /// The frame of an element opened beneath the open frames.
+    fn open(
+        &mut self,
+        resolver: &mut NamespaceResolver,
+        element: &BytesStart<'_>,
+        entities: Option<&LocalEntities>,
+    ) -> Result<Frame, Error> {
         if self.frames.len() >= self.config.max_depth {
             return Err(Error::StructureLimit("nesting depth"));
         }
-        let mut attrs =
-            Attributes::parse(resolver, element, entities, self.config.max_event_bytes)?;
-        let (namespace, local) = resolver.resolve_element(element.name());
-        if !matches!(namespace, ResolveResult::Bound(value) if value.0 == OWL) {
-            return Err(Error::Syntax("expected an OWL namespace element"));
+        let mut attrs = Attributes::new();
+        attrs.read(resolver, element, entities, self.config.max_event_bytes)?;
+        if attrs.scoped() {
+            self.element_names.scope_changed();
         }
-        let inherited = self.frames.last().map_or(&self.config.base, |f| &f.base);
-        let base = match attrs.remove("xml:base") {
-            Some(reference) => resolve(&reference, inherited)?,
-            None => inherited.clone(),
-        };
+        let local = self.element_names.owl_local(resolver, element.name())?;
+        let own_base = attrs
+            .remove(AttributeName::XmlBase)
+            .map(|reference| resolve(&reference, self.bases.current()))
+            .transpose()?;
+        let base = own_base.as_ref().unwrap_or_else(|| self.bases.current());
         if self.frames.len() == 1 {
             self.axiom_nodes = 0;
         }
-        self.axiom_nodes = self
-            .axiom_nodes
-            .checked_add(1)
-            .ok_or(Error::StructureLimit("axiom nodes"))?;
+        let Some(axiom_nodes) = self.axiom_nodes.checked_add(1) else {
+            return Err(Error::StructureLimit("axiom nodes"));
+        };
+        self.axiom_nodes = axiom_nodes;
         if self.axiom_nodes > self.config.max_axiom_nodes {
             return Err(Error::StructureLimit("axiom nodes"));
         }
-        let mut output = None;
-        let annotation = local.as_ref() == "Annotation";
+        let annotation = local == "Annotation";
         let can_annotate = self.frames.last().is_some_and(|f| {
             matches!(
                 f.kind,
@@ -99,60 +130,78 @@ impl Machine {
                 self.frames.last_mut().unwrap().operands_started = true;
             }
             match self.frames.last_mut().map(|frame| &mut frame.kind) {
-                None if !self.root_found && local.as_ref() == "Ontology" => {
-                    attrs.remove("xsi:schemaLocation");
+                None if !self.root_found && local == "Ontology" => {
+                    attrs.remove(AttributeName::XsiSchemaLocation);
                     let ontology = attrs
-                        .remove("ontologyIRI")
-                        .map(|value| resolve(&value, &base))
+                        .remove(AttributeName::OntologyIri)
+                        .map(|value| resolve(&value, base))
                         .transpose()?;
                     let version = attrs
-                        .remove("versionIRI")
-                        .map(|value| resolve(&value, &base))
+                        .remove(AttributeName::VersionIri)
+                        .map(|value| resolve(&value, base))
                         .transpose()?;
                     let identity = OntologyId::try_new(ontology, version)
                         .map_err(|_| Error::Syntax("versionIRI requires ontologyIRI"))?;
-                    output = Some(OntologyEvent::Ontology(identity));
+                    self.output = Some(OntologyEvent::Ontology(identity));
                     self.root_found = true;
                     Kind::Root(Phase::Prefix)
                 }
                 None => return Err(Error::Syntax("expected exactly one Ontology root")),
                 Some(Kind::Root(phase)) => {
-                    let (next, kind) = Phase::member(local.as_ref(), &mut attrs, &base)?;
+                    let (next, kind) = Phase::member(local, &mut attrs, base)?;
                     if *phase > next {
                         return Err(Error::Syntax("out-of-order ontology member"));
                     }
                     *phase = next;
                     kind
                 }
-                Some(parent) => parent.child(
-                    local.as_ref(),
-                    &mut attrs,
-                    &base,
-                    &self.prefixes,
-                    &self.config,
-                )?,
+                Some(parent) => {
+                    parent.child(local, &mut attrs, base, &mut self.terms, &self.config)?
+                }
             }
         };
+        let scoped = attrs.scoped();
         attrs.exhausted()?;
-        self.frames.push(Frame {
-            base,
+        if let Some(base) = own_base {
+            self.bases.enter(self.frames.len(), base);
+        }
+        Ok(Frame {
             kind,
             annotations: Vec::new(),
             operands_started: false,
-        });
-        Ok(output)
+            scoped,
+        })
     }
 
-    pub(crate) fn end(&mut self) -> Result<Option<OntologyEvent>, Error> {
-        let frame = self
-            .frames
-            .pop()
-            .ok_or(Error::Syntax("unmatched end element"))?;
-        self.close(
-            frame.kind,
-            frame.base,
-            AxiomAnnotations::new(frame.annotations),
-        )
+    pub(crate) fn end(&mut self, resolver: &mut NamespaceResolver) -> Result<(), Error> {
+        let Some(frame) = self.frames.pop() else {
+            return Err(Error::Syntax("unmatched end element"));
+        };
+        self.finish(frame, resolver)
+    }
+
+    /// Complete the frame of the element that just ended, which is no
+    /// longer stacked.
+    #[inline]
+    fn finish(&mut self, frame: Frame, resolver: &mut NamespaceResolver) -> Result<(), Error> {
+        let scoped = frame.scoped;
+        let event = self.close(frame.kind, AxiomAnnotations::new(frame.annotations));
+        self.bases.leave(self.frames.len());
+        if scoped {
+            self.element_names.scope_changed();
+            resolver.pop();
+        }
+        event
+    }
+
+    /// Emit a completed event; an axiom receives its annotations.
+    pub(super) fn emit(&mut self, event: OntologyEvent, annotations: AxiomAnnotations) {
+        self.output = Some(match event {
+            OntologyEvent::Axiom(axiom) if !annotations.is_empty() => {
+                OntologyEvent::Axiom(Box::new(axiom.with_annotations(annotations)))
+            }
+            other => other,
+        });
     }
 
     pub(super) fn push_range(&mut self, range: DataRange) -> Result<(), Error> {
@@ -214,7 +263,7 @@ impl Machine {
                 property: Some(_),
                 filler: slot @ None,
                 ..
-            }) => *slot = Some(value),
+            }) => *slot = Some(Box::new(value)),
             Some(
                 Kind::Properties(PropertyAxiom::ClassRelation {
                     class: slot @ None, ..
@@ -224,7 +273,7 @@ impl Machine {
                 | Kind::Key {
                     class: slot @ None, ..
                 },
-            ) => *slot = Some(value),
+            ) => *slot = Some(Box::new(value)),
             _ => return Err(Error::Syntax("unexpected class expression")),
         }
         Ok(())
@@ -241,12 +290,12 @@ impl Machine {
                     value: slot @ None,
                     ..
                 },
-            ) => *slot = Some(value),
+            ) => *slot = Some(Box::new(value)),
             Some(Kind::AnnotationAssertion {
                 subject: slot @ None,
                 ..
             }) => {
-                *slot = Some(match value {
+                *slot = Some(Box::new(match value {
                     AnnotationValue::Iri(iri) => AnnotationSubject::Iri(iri),
                     AnnotationValue::AnonymousIndividual(blank) => {
                         AnnotationSubject::AnonymousIndividual(blank)
@@ -254,7 +303,7 @@ impl Machine {
                     AnnotationValue::Literal(_) => {
                         return Err(Error::Syntax("invalid annotation subject"));
                     }
-                });
+                }));
             }
             Some(Kind::AnnotationRelation(
                 AnnotationRelation::Domain | AnnotationRelation::Range,

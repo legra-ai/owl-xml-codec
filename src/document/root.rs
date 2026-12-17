@@ -6,19 +6,20 @@ use owl_structural_model::EntityKind;
 use super::attributes::*;
 use super::frame::*;
 use super::property_axiom::*;
+use super::terms::resolve;
 use crate::{Error, prefix_table::PrefixTable};
 
 impl Phase {
     /// Classify a direct child of the ontology root and its phase.
     pub(super) fn member(
         local: &str,
-        attrs: &mut Attributes,
+        attrs: &mut Attributes<'_>,
         base: &Iri<String>,
     ) -> Result<(Phase, Kind), Error> {
         Ok(match local {
             "Prefix" => {
-                let name = PrefixTable::label(attrs.required("name")?)?;
-                let iri = resolve(&attrs.required("IRI")?, base)?;
+                let name = PrefixTable::label(attrs.required(AttributeName::Name)?.into_owned())?;
+                let iri = resolve(&attrs.required(AttributeName::Iri)?, base)?;
                 (Phase::Prefix, Kind::Prefix { name, iri })
             }
             "Import" => (Phase::Import, Kind::Import(String::new())),

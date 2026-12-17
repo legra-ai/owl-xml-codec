@@ -1,36 +1,121 @@
-//! Element attributes, IRI resolution and text checks.
-use std::collections::BTreeMap;
+//! Element attributes, borrowed from the XML event buffer, and text checks.
+use std::borrow::Cow;
 
-use iri_rfc3987::{Iri, IriRef};
 use quick_xml::XmlVersion;
 use quick_xml::events::BytesStart;
-use quick_xml::name::{Namespace, NamespaceResolver, PrefixDeclaration, ResolveResult};
+use quick_xml::name::{Namespace, NamespaceResolver, PrefixDeclaration, QName, ResolveResult};
+use smallvec::SmallVec;
 
 use super::frame::*;
-use crate::{
-    Error,
-    local_entities::LocalEntities,
-    prefix_table::{NcName, PrefixTable},
-};
+use crate::{Error, local_entities::LocalEntities, prefix_table::NcName};
 
-#[derive(Default)]
-pub(super) struct Attributes(pub(super) BTreeMap<String, String>);
+/// The expanded name of an OWL/XML attribute; the names the codec reads
+/// are told apart without comparing text again.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum AttributeName<'a> {
+    Iri,
+    AbbreviatedIri,
+    DatatypeIri,
+    OntologyIri,
+    VersionIri,
+    Name,
+    Facet,
+    Cardinality,
+    NodeId,
+    XmlBase,
+    XmlLang,
+    XsiSchemaLocation,
+    /// Any other unprefixed name, which the element must not carry.
+    Other(&'a str),
+}
 
-impl Attributes {
-    pub(super) fn parse(
+impl<'a> AttributeName<'a> {
+    fn unprefixed(local: &'a str) -> Self {
+        match local {
+            "IRI" => Self::Iri,
+            "abbreviatedIRI" => Self::AbbreviatedIri,
+            "datatypeIRI" => Self::DatatypeIri,
+            "ontologyIRI" => Self::OntologyIri,
+            "versionIRI" => Self::VersionIri,
+            "name" => Self::Name,
+            "facet" => Self::Facet,
+            "cardinality" => Self::Cardinality,
+            "nodeID" => Self::NodeId,
+            other => Self::Other(other),
+        }
+    }
+}
+
+/// One attribute of the current element under its expanded OWL/XML name.
+struct Attribute<'a> {
+    name: AttributeName<'a>,
+    value: Cow<'a, str>,
+}
+
+/// The ordinary attributes of one element, borrowed from the XML event
+/// buffer. A value is owned only when attribute normalization changed it.
+pub(super) struct Attributes<'a> {
+    // bounded: the attributes of one element, capped by the per-event input
+    // budget; up to two are stored inline without allocation.
+    entries: SmallVec<[Attribute<'a>; 2]>,
+    /// Whether the element declares namespaces and so opened a resolver scope.
+    scoped: bool,
+}
+
+/// The form of a raw attribute name, found with one scan for its colon.
+#[derive(Clone, Copy)]
+enum KeyForm<'a> {
+    /// An `xmlns` or `xmlns:prefix` namespace declaration.
+    Binding(PrefixDeclaration<'a>),
+    /// A name without a prefix: its local part.
+    Unprefixed(&'a str),
+    /// A name with a prefix other than `xmlns`.
+    Prefixed,
+}
+
+impl<'a> KeyForm<'a> {
+    fn of(key: QName<'a>) -> Self {
+        let raw = key.into_inner();
+        match memchr::memchr(b':', raw.as_bytes()) {
+            None if raw == "xmlns" => Self::Binding(PrefixDeclaration::Default),
+            None => Self::Unprefixed(raw),
+            Some(colon) if &raw[..colon] == "xmlns" => {
+                Self::Binding(PrefixDeclaration::Named(&raw[colon + 1..]))
+            }
+            Some(_) => Self::Prefixed,
+        }
+    }
+}
+
+impl<'a> Attributes<'a> {
+    pub(super) fn new() -> Self {
+        Self {
+            entries: SmallVec::new(),
+            scoped: false,
+        }
+    }
+
+    /// Read the attributes of `element` into this empty set, installing its
+    /// namespace declarations in `resolver`.
+    pub(super) fn read(
+        &mut self,
         resolver: &mut NamespaceResolver,
-        element: &BytesStart<'_>,
+        element: &'a BytesStart<'_>,
         entities: Option<&LocalEntities>,
         limit: usize,
-    ) -> Result<Self, Error> {
-        // The tokenizer's namespace reader installs raw values. Start an empty
-        // scope and install normalized declarations before resolving any names.
-        resolver
-            .push(&BytesStart::new(""))
-            .map_err(quick_xml::Error::from)?;
-        let mut ordinary = Vec::new();
+    ) -> Result<(), Error> {
+        // bounded: the prefixed attributes and the namespace declarations of
+        // one element, capped by the per-event input budget; a few are
+        // stored inline.
+        let mut prefixed: SmallVec<[(QName<'a>, Cow<'a, str>); 2]> = SmallVec::new();
+        let mut bindings: SmallVec<[QName<'a>; 2]> = SmallVec::new();
         let mut expanded = 0usize;
-        for attr in element.attributes() {
+        // Duplicate raw names are refused here, without the tokenizer's
+        // per-element allocation for the same check: an unprefixed name is
+        // compared by its classified name, the others among their own kind.
+        let mut attributes = element.attributes();
+        attributes.with_checks(false);
+        for attr in attributes {
             let attr = attr.map_err(|_| Error::Syntax("invalid XML attribute"))?;
             let value = if let Some(entities) = entities {
                 expanded = expanded.saturating_add(entities.attribute_bytes(attr.value.as_bytes()));
@@ -45,56 +130,96 @@ impl Attributes {
                 attr.normalized_value(XmlVersion::Explicit1_0)?
             };
             check_text(&value)?;
-            if let Some(prefix) = attr.key.as_namespace_binding() {
+            let form = KeyForm::of(attr.key);
+            if let KeyForm::Binding(prefix) = form {
+                if bindings.contains(&attr.key) {
+                    return Err(Error::Syntax("invalid XML attribute"));
+                }
+                bindings.push(attr.key);
                 if let PrefixDeclaration::Named(name) = prefix
                     && (!NcName::is_valid(name) || value.is_empty())
                 {
                     return Err(Error::Syntax("invalid prefixed namespace binding"));
                 }
+                // The tokenizer's namespace reader installs raw values. Open
+                // an empty scope and install normalized declarations before
+                // resolving any names. An element without declarations
+                // resolves in its parent's scope and opens none.
+                if !std::mem::replace(&mut self.scoped, true) {
+                    resolver
+                        .push(&BytesStart::new(""))
+                        .map_err(quick_xml::Error::from)?;
+                }
                 resolver
                     .add(prefix, Namespace(&value))
                     .map_err(quick_xml::Error::from)?;
+            } else if let KeyForm::Unprefixed(local) = form {
+                // An unprefixed attribute is in no namespace: the default
+                // namespace does not apply to attributes.
+                let name = AttributeName::unprefixed(local);
+                if self.entries.iter().any(|entry| entry.name == name) {
+                    return Err(Error::Syntax("invalid XML attribute"));
+                }
+                self.entries.push(Attribute { name, value });
             } else {
-                ordinary.push((attr.key, value));
+                if prefixed.iter().any(|(key, _)| *key == attr.key) {
+                    return Err(Error::Syntax("invalid XML attribute"));
+                }
+                prefixed.push((attr.key, value));
             }
         }
-        let mut result = Self::default();
-        for (name, value) in ordinary {
-            let (namespace, local) = resolver.resolve_attribute(name);
-            let key = match namespace {
-                ResolveResult::Unbound if !local.as_ref().contains(':') => {
-                    local.as_ref().to_owned()
-                }
-                ResolveResult::Bound(namespace)
-                    if namespace.0 == XML && matches!(local.as_ref(), "base" | "lang") =>
-                {
-                    format!("xml:{}", local.as_ref())
-                }
-                ResolveResult::Bound(namespace)
-                    if namespace.0 == XSI && local.as_ref() == "schemaLocation" =>
-                {
-                    "xsi:schemaLocation".to_owned()
-                }
-                _ => return Err(Error::Unsupported("namespaced attribute")),
-            };
-            if result.0.insert(key, value.into_owned()).is_some() {
+        for (key, value) in prefixed.drain(..) {
+            let name = Self::expanded_name(resolver, key)?;
+            if self.entries.iter().any(|entry| entry.name == name) {
                 return Err(Error::Syntax("duplicate expanded attribute name"));
             }
+            self.entries.push(Attribute { name, value });
         }
-        Ok(result)
+        Ok(())
     }
 
-    pub(super) fn remove(&mut self, key: &str) -> Option<String> {
-        self.0.remove(key)
+    /// The OWL/XML name of an ordinary attribute: an unprefixed local name,
+    /// `xml:base`, `xml:lang` or `xsi:schemaLocation`.
+    fn expanded_name(
+        resolver: &NamespaceResolver,
+        name: QName<'a>,
+    ) -> Result<AttributeName<'a>, Error> {
+        let (namespace, local) = resolver.resolve_attribute(name);
+        let local = local.into_inner();
+        Ok(match namespace {
+            ResolveResult::Unbound if !local.contains(':') => AttributeName::unprefixed(local),
+            ResolveResult::Bound(namespace) if namespace.0 == XML && local == "base" => {
+                AttributeName::XmlBase
+            }
+            ResolveResult::Bound(namespace) if namespace.0 == XML && local == "lang" => {
+                AttributeName::XmlLang
+            }
+            ResolveResult::Bound(namespace) if namespace.0 == XSI && local == "schemaLocation" => {
+                AttributeName::XsiSchemaLocation
+            }
+            _ => return Err(Error::Unsupported("namespaced attribute")),
+        })
     }
 
-    pub(super) fn required(&mut self, key: &str) -> Result<String, Error> {
-        self.remove(key)
-            .ok_or(Error::Syntax("missing required attribute"))
+    /// Whether the element opened a namespace scope, which its end closes.
+    pub(super) const fn scoped(&self) -> bool {
+        self.scoped
+    }
+
+    pub(super) fn remove(&mut self, key: AttributeName<'_>) -> Option<Cow<'a, str>> {
+        let at = self.entries.iter().position(|entry| entry.name == key)?;
+        Some(self.entries.swap_remove(at).value)
+    }
+
+    pub(super) fn required(&mut self, key: AttributeName<'_>) -> Result<Cow<'a, str>, Error> {
+        let Some(value) = self.remove(key) else {
+            return Err(Error::Syntax("missing required attribute"));
+        };
+        Ok(value)
     }
 
     pub(super) fn exhausted(self) -> Result<(), Error> {
-        if self.0.is_empty() {
+        if self.entries.is_empty() {
             Ok(())
         } else {
             Err(Error::Unsupported("attribute"))
@@ -102,48 +227,22 @@ impl Attributes {
     }
 }
 
-pub(super) fn literal_frame(attrs: &mut Attributes, base: &Iri<String>) -> Result<Kind, Error> {
-    let datatype = attrs
-        .remove("datatypeIRI")
-        .map(|value| resolve(&value, base))
-        .transpose()?;
-    let language = attrs.remove("xml:lang");
-    if datatype.is_some() && language.is_some() {
-        return Err(Error::Syntax("literal datatype and language conflict"));
-    }
-    Ok(Kind::TextValue(
-        TextKind::Literal { datatype, language },
-        String::new(),
-    ))
-}
-
-pub(super) fn entity_iri(
-    attrs: &mut Attributes,
-    base: &Iri<String>,
-    prefixes: &PrefixTable,
-) -> Result<Iri<String>, Error> {
-    match (attrs.remove("IRI"), attrs.remove("abbreviatedIRI")) {
-        (Some(reference), None) => resolve(&reference, base),
-        (None, Some(abbreviated)) => prefixes.expand(&abbreviated).map_err(Error::AbbreviatedIri),
-        _ => Err(Error::Syntax(
-            "exactly one of IRI or abbreviatedIRI is required",
-        )),
-    }
-}
-
-pub(super) fn resolve(value: &str, base: &Iri<String>) -> Result<Iri<String>, Error> {
-    IriRef::parse(value.trim_matches(xml_space))
-        .map_err(|_| Error::Syntax("invalid IRI reference"))?
-        .resolve_against(base)
-        .map_err(|_| Error::Syntax("IRI reference could not be resolved"))
-}
-
 pub(crate) fn xml_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\r' | '\n')
 }
 
 pub(crate) fn check_text(text: &str) -> Result<(), Error> {
-    if text.chars().any(|c| !matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..='\u{10ffff}')) {
+    // XML 1.0 `Char` excludes C0 controls other than tab, LF and CR, the
+    // surrogates (which `str` cannot hold) and U+FFFE / U+FFFF, encoded
+    // as EF BF BE / EF BF BF. Every other scalar value is allowed.
+    let bytes = text.as_bytes();
+    let invalid = bytes.iter().enumerate().any(|(at, &byte)| match byte {
+        b'\t' | b'\n' | b'\r' => false,
+        0..0x20 => true,
+        0xEF => bytes.get(at + 1) == Some(&0xBF) && matches!(bytes.get(at + 2), Some(0xBE | 0xBF)),
+        _ => false,
+    });
+    if invalid {
         return Err(Error::Syntax("invalid XML 1.0 character"));
     }
     Ok(())

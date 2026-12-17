@@ -6,14 +6,20 @@
 //! only adds the OWL/XML document rules: a bounded table and no
 //! redeclaration of a prefix name, not even to the same IRI.
 
+use std::cell::Cell;
+
 use iri_namespace::{
     Abbreviation, Declaration, ExpansionError, LocalGrammar, NameSyntax, PrefixLabel, PrefixMap,
     PrefixMapError, RedeclarationPolicy,
 };
 use iri_rfc3987::Iri;
+use rustc_hash::FxHashMap;
 
 /// The name syntax of every OWL/XML prefixed name.
 const SYNTAX: NameSyntax = NameSyntax::OwlXml;
+/// The local-name grammar of [`SYNTAX`]: SPARQL 1.0 `PN_LOCAL`, which has
+/// no escapes, so a valid lexical local name is its own IRI suffix.
+const LOCAL: LocalGrammar = LocalGrammar::PnLocalSparql10;
 
 /// A rejected OWL/XML `Prefix` declaration.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -39,10 +45,31 @@ pub enum PrefixDeclarationError {
 }
 
 /// The bounded, document-scoped OWL/XML prefix table.
+///
+/// Besides the [`PrefixMap`] that owns the prefixed-name rules, the table
+/// keeps each declared namespace as a parsed [`Iri`], so that expansion
+/// appends a local name with [`Iri::with_suffix`] instead of parsing the
+/// whole IRI again, and it remembers the binding of the last expansion and
+/// of the last abbreviation: consecutive names usually share a namespace.
 pub(crate) struct PrefixTable {
     // bounded: capped by `limit` declarations.
     map: PrefixMap,
     limit: usize,
+    // bounded: one entry per declaration, capped by `limit`.
+    namespaces: Vec<Namespace>,
+    // bounded: one entry per declaration, capped by `limit`.
+    by_label: FxHashMap<Box<str>, usize>,
+    last_expansion: Cell<Option<usize>>,
+    last_abbreviation: Cell<Option<usize>>,
+}
+
+/// One declared namespace, as a parsed absolute IRI.
+struct Namespace {
+    label: PrefixLabel<String>,
+    iri: Iri<String>,
+    /// Whether no other declared namespace extends this one. Only then is
+    /// this namespace the longest match of every IRI it is a prefix of.
+    maximal: bool,
 }
 
 impl PrefixTable {
@@ -50,6 +77,10 @@ impl PrefixTable {
         Self {
             map: PrefixMap::new(RedeclarationPolicy::Reject),
             limit,
+            namespaces: Vec::new(),
+            by_label: FxHashMap::default(),
+            last_expansion: Cell::new(None),
+            last_abbreviation: Cell::new(None),
         }
     }
 
@@ -90,8 +121,11 @@ impl PrefixTable {
         iri: Iri<String>,
     ) -> Result<(), PrefixDeclarationError> {
         self.check(&label)?;
-        match self.map.declare(label.clone(), iri) {
-            Ok(Declaration::Added) => Ok(()),
+        match self.map.declare(label.clone(), iri.clone()) {
+            Ok(Declaration::Added) => {
+                self.remember(label, iri);
+                Ok(())
+            }
             Ok(Declaration::Unchanged | Declaration::Replaced { .. }) => {
                 Err(PrefixDeclarationError::Duplicate {
                     label,
@@ -105,19 +139,92 @@ impl PrefixTable {
         }
     }
 
+    /// Record a declaration the map accepted.
+    fn remember(&mut self, label: PrefixLabel<String>, iri: Iri<String>) {
+        let text = iri.as_str();
+        let maximal = !self.namespaces.iter().any(|other| {
+            other.iri.as_str().len() > text.len() && other.iri.as_str().starts_with(text)
+        });
+        for other in &mut self.namespaces {
+            if text.len() > other.iri.as_str().len() && text.starts_with(other.iri.as_str()) {
+                other.maximal = false;
+            }
+        }
+        self.by_label
+            .insert(label.as_str().into(), self.namespaces.len());
+        self.namespaces.push(Namespace {
+            label,
+            iri,
+            maximal,
+        });
+        self.last_abbreviation.set(None);
+    }
+
     /// Expand an `abbreviatedIRI` value (`prefix:local`).
+    ///
+    /// A declared prefix and a valid local name append the local name to the
+    /// parsed namespace. Anything else takes the [`PrefixMap`] path, which
+    /// reports the precise [`ExpansionError`].
     pub(crate) fn expand(&self, abbreviated: &str) -> Result<Iri<String>, ExpansionError> {
+        if let Some((prefix, local)) = abbreviated.split_once(':')
+            && let Some(namespace) = self.expansion_namespace(prefix)
+            && LOCAL.validate(local).is_ok()
+            && let Ok(iri) = namespace.iri.with_suffix(local)
+        {
+            return Ok(iri);
+        }
         self.map.expand_prefixed_name(abbreviated, SYNTAX)
     }
 
-    /// Abbreviate `iri` against the declared prefixes.
-    pub(crate) fn abbreviate<'a>(&'a self, iri: &'a Iri<String>) -> Abbreviation<'a> {
-        self.map.abbreviate(iri, SYNTAX)
+    /// The namespace declared for `prefix`, trying the last one used first.
+    fn expansion_namespace(&self, prefix: &str) -> Option<&Namespace> {
+        if let Some(index) = self.last_expansion.get()
+            && self.namespaces[index].label.as_str() == prefix
+        {
+            return Some(&self.namespaces[index]);
+        }
+        let index = *self.by_label.get(prefix)?;
+        self.last_expansion.set(Some(index));
+        Some(&self.namespaces[index])
     }
 
-    /// Render an [`Abbreviation::Prefixed`] in OWL/XML form.
-    pub(crate) fn render(abbreviation: &Abbreviation<'_>) -> String {
-        abbreviation.render(SYNTAX)
+    /// The `(prefix, local)` form of `iri`, or `None` when it has none.
+    ///
+    /// When `iri` extends the namespace of the last abbreviation and no
+    /// declared namespace extends that one, it is the longest match and its
+    /// binding is reused without searching the table.
+    pub(crate) fn abbreviate<'a>(&'a self, iri: &'a Iri<String>) -> Option<(&'a str, &'a str)> {
+        let text = iri.as_str();
+        if let Some(index) = self.last_abbreviation.get() {
+            let namespace = &self.namespaces[index];
+            if let Some(local) = text.strip_prefix(namespace.iri.as_str())
+                && LOCAL.validate(local).is_ok()
+            {
+                return Some((namespace.label.as_str(), local));
+            }
+        }
+        let Abbreviation::Prefixed { prefix, local } = self.map.abbreviate(iri, SYNTAX) else {
+            return None;
+        };
+        let index = self.by_label.get(prefix.as_str()).copied();
+        // Reuse a binding only when it is the one the map chooses for every
+        // IRI it prefixes: the first declaration of a maximal namespace.
+        let reusable = index.is_some_and(|index| {
+            let namespace = &self.namespaces[index];
+            namespace.maximal && self.first_binding_of(namespace.iri.as_str()) == Some(index)
+        });
+        self.last_abbreviation.set(index.filter(|_| reusable));
+        // `PN_LOCAL` (SPARQL 1.0) has no escapes: the local name is the
+        // IRI's suffix.
+        let local = &text[text.len() - local.as_str().len()..];
+        Some((prefix.as_str(), local))
+    }
+
+    /// The first declared binding of the namespace `text`.
+    fn first_binding_of(&self, text: &str) -> Option<usize> {
+        self.namespaces
+            .iter()
+            .position(|namespace| namespace.iri.as_str() == text)
     }
 }
 
