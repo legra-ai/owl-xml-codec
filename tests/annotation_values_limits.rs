@@ -117,7 +117,7 @@ async fn structure_limits_are_exact_and_fail_before_complete_input() {
     drop(tx);
 }
 #[tokio::test]
-async fn writer_event_budget_and_scope_failure_preserve_output_order() {
+async fn writer_event_budget_failure_preserves_output_order_across_scopes() {
     let first = axiom(AnnotationValue::AnonymousIndividual(
         BlankNodeId::try_new(iri("urn:one"), "a".to_owned()).unwrap(),
     ));
@@ -137,21 +137,18 @@ async fn writer_event_budget_and_scope_failure_preserve_output_order() {
     w.write_event(&OntologyEvent::Axiom(Box::new(first)))
         .await
         .unwrap();
-    assert!(matches!(
-        w.write_event(&OntologyEvent::Axiom(Box::new(second))).await,
-        Err(WriteError::Unsupported(_))
-    ));
-    w.finish().await.unwrap();
-    assert_eq!(
-        events(
-            &w.into_inner(),
-            &config().with_blank_node_scope(iri("urn:one"))
-        )
+    w.write_event(&OntologyEvent::Axiom(Box::new(second)))
         .await
-        .unwrap()
-        .len(),
-        2
-    );
+        .unwrap();
+    w.finish().await.unwrap();
+    let read = events(
+        &w.into_inner(),
+        &config().with_blank_node_scope(iri("urn:one")),
+    )
+    .await
+    .unwrap();
+    assert_eq!(read.len(), 3);
+    assert_ne!(read[1], read[2], "equal labels of two scopes stay distinct");
     let mut w = OwlXmlWriter::new(
         Vec::new(),
         WriteLimits {
@@ -177,7 +174,7 @@ async fn writer_event_budget_and_scope_failure_preserve_output_order() {
 }
 
 #[tokio::test]
-async fn rdf_blank_labels_must_also_be_xml_nc_names() {
+async fn rdf_blank_labels_that_are_not_nc_names_are_read_refused_and_written_encoded() {
     for label in ["1node", "a:b"] {
         let xml = format!(
             "<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\"><Declaration><Annotation><AnnotationProperty IRI=\"urn:a\"/><AnonymousIndividual nodeID=\"{label}\"/></Annotation><Class IRI=\"urn:C\"/></Declaration></Ontology>"
@@ -201,13 +198,15 @@ async fn rdf_blank_labels_must_also_be_xml_nc_names() {
             w.write_event(&OntologyEvent::Ontology(OntologyId::anonymous()))
                 .await
                 .unwrap();
-            assert!(
-                w.write_event(&OntologyEvent::Axiom(Box::new(axiom(
-                    AnnotationValue::AnonymousIndividual(v)
-                ))))
-                .await
-                .is_err()
-            );
+            w.write_event(&OntologyEvent::Axiom(Box::new(axiom(
+                AnnotationValue::AnonymousIndividual(v),
+            ))))
+            .await
+            .unwrap();
+            w.finish().await.unwrap();
+            let written = w.into_inner();
+            let config = config().with_blank_node_scope(iri("urn:s"));
+            assert_eq!(events(&written, &config).await.unwrap().len(), 2);
         }
     }
 }
@@ -222,6 +221,9 @@ async fn scope_authority_is_bounded_before_document_processing() {
         events(b"", &cfg).await,
         Err(Error::StructureLimit("blank-node scope bytes"))
     ));
+    let first = axiom(AnnotationValue::AnonymousIndividual(
+        BlankNodeId::try_new(iri("urn:s"), "a".to_owned()).unwrap(),
+    ));
     let a = axiom(AnnotationValue::AnonymousIndividual(
         BlankNodeId::try_new(scope, "a".to_owned()).unwrap(),
     ));
@@ -233,6 +235,9 @@ async fn scope_authority_is_bounded_before_document_processing() {
         },
     );
     w.write_event(&OntologyEvent::Ontology(OntologyId::anonymous()))
+        .await
+        .unwrap();
+    w.write_event(&OntologyEvent::Axiom(Box::new(first)))
         .await
         .unwrap();
     assert!(matches!(

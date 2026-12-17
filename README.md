@@ -23,7 +23,10 @@ Class, object-property, and data-property assertions accept named and scoped
 anonymous individuals. The same individual syntax works in `SameIndividual`,
 `DifferentIndividuals`, `ObjectOneOf`, and `ObjectHasValue`. Set the reader's
 document scope with `Config::with_blank_node_scope` before reading anonymous
-individuals. The writer requires a single shared blank-node scope per document. IRIs follow inherited
+individuals. The writer takes the scope of a document's first anonymous individual as
+its own: an NCName label of that scope is written as is unless it has the shape of an
+encoding (`b` followed only by `0-9a-f_`); any other label becomes `b` + hex(label), and
+a label of another scope `b` + hex(scope) + `_` + hex(label). IRIs follow inherited
 `xml:base`, and abbreviated IRIs expand through that document's declarations.
 Prefix names and abbreviated local parts follow the OWL 2 grammar (SPARQL 1.0
 `PN_PREFIX` and a non-empty `PN_LOCAL`, no escapes), implemented by the

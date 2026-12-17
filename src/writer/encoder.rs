@@ -7,11 +7,8 @@ use owl_structural_model::{
     ObjectPropertyExpression,
 };
 
-use super::limits::WriteError;
-use crate::{
-    document::check_text,
-    prefix_table::{NcName, PrefixTable},
-};
+use super::{limits::WriteError, node_id::NodeId};
+use crate::{document::check_text, prefix_table::PrefixTable};
 
 pub(super) struct Encoder<'p> {
     // bounded: one encoded event, capped by `WriteLimits::event_bytes`.
@@ -159,23 +156,14 @@ impl Encoder<'_> {
     }
 
     pub(super) fn anonymous_individual(&mut self, value: &BlankNodeId) -> Result<(), WriteError> {
-        self.check_size(value.scope().as_str().len())?;
-        if !NcName::is_valid(value.label()) {
-            return Err(WriteError::Unsupported("nodeID must be an XML NCName"));
-        }
-        if self
+        let scope = self
             .blank_scope
-            .as_ref()
-            .is_some_and(|scope| scope != value.scope())
-        {
-            return Err(WriteError::Unsupported(
-                "multiple anonymous individual scopes in one document",
-            ));
-        }
-        self.blank_scope = Some(value.scope().clone());
-        self.append("<AnonymousIndividual")?;
-        self.attribute("nodeID", value.label())?;
-        self.append("/>")
+            .get_or_insert_with(|| value.scope().clone());
+        let node_id = NodeId::new(value, scope);
+        self.append("<AnonymousIndividual nodeID=\"")?;
+        self.check_size(node_id.len())?;
+        node_id.write_to(&mut self.bytes);
+        self.append("\"/>")
     }
 
     pub(super) fn literal(
