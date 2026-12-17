@@ -1,0 +1,312 @@
+//! The element state machine that turns XML events into ontology events.
+
+use owl_structural_model::{
+    AnnotationSubject, AnnotationValue, AxiomAnnotations, ClassExpression, DataRange,
+    ObjectPropertyExpression, OntologyId,
+};
+use quick_xml::events::BytesStart;
+use quick_xml::name::{NamespaceResolver, ResolveResult};
+
+use super::attributes::*;
+use super::frame::*;
+use super::property_axiom::*;
+use crate::{
+    Config, Error, OntologyEvent, local_entities::LocalEntities, prefix_table::PrefixTable,
+};
+
+pub(crate) struct Machine {
+    pub(crate) config: Config,
+    pub(crate) root_found: bool,
+    // bounded: one frame per open element, capped by the nesting depth limit;
+    // frames hold the one axiom under construction, capped by the axiom node limit.
+    pub(super) frames: Vec<Frame>,
+    pub(super) prefixes: PrefixTable,
+    pub(super) axiom_nodes: usize,
+}
+
+impl Machine {
+    pub(crate) fn new(config: Config) -> Self {
+        Self {
+            prefixes: PrefixTable::new(config.max_prefixes),
+            config,
+            root_found: false,
+            frames: Vec::new(),
+            axiom_nodes: 0,
+        }
+    }
+
+    pub(crate) fn start(
+        &mut self,
+        resolver: &mut NamespaceResolver,
+        element: &BytesStart<'_>,
+        entities: Option<&LocalEntities>,
+    ) -> Result<Option<OntologyEvent>, Error> {
+        if self.frames.len() >= self.config.max_depth {
+            return Err(Error::StructureLimit("nesting depth"));
+        }
+        let mut attrs =
+            Attributes::parse(resolver, element, entities, self.config.max_event_bytes)?;
+        let (namespace, local) = resolver.resolve_element(element.name());
+        if !matches!(namespace, ResolveResult::Bound(value) if value.0 == OWL) {
+            return Err(Error::Syntax("expected an OWL namespace element"));
+        }
+        let inherited = self.frames.last().map_or(&self.config.base, |f| &f.base);
+        let base = match attrs.remove("xml:base") {
+            Some(reference) => resolve(&reference, inherited)?,
+            None => inherited.clone(),
+        };
+        if self.frames.len() == 1 {
+            self.axiom_nodes = 0;
+        }
+        self.axiom_nodes = self
+            .axiom_nodes
+            .checked_add(1)
+            .ok_or(Error::StructureLimit("axiom nodes"))?;
+        if self.axiom_nodes > self.config.max_axiom_nodes {
+            return Err(Error::StructureLimit("axiom nodes"));
+        }
+        let mut output = None;
+        let annotation = local.as_ref() == "Annotation";
+        let can_annotate = self.frames.last().is_some_and(|f| {
+            matches!(
+                f.kind,
+                Kind::Declaration(_)
+                    | Kind::Classes(..)
+                    | Kind::Key { .. }
+                    | Kind::Properties(_)
+                    | Kind::IndividualRelation { .. }
+                    | Kind::DataAssertion(..)
+                    | Kind::DataPropertyDomain(..)
+                    | Kind::FunctionalDataProperty(..)
+                    | Kind::ClassAssertion(..)
+                    | Kind::RangeAxiom { .. }
+                    | Kind::DataRelation(..)
+                    | Kind::Annotation { .. }
+                    | Kind::AnnotationAssertion { .. }
+                    | Kind::AnnotationRelation(..)
+            )
+        });
+        let kind = if annotation && can_annotate {
+            if self.frames.last().unwrap().operands_started {
+                return Err(Error::Syntax("annotations must precede operands"));
+            }
+            Kind::Annotation {
+                property: None,
+                value: None,
+            }
+        } else {
+            if can_annotate {
+                self.frames.last_mut().unwrap().operands_started = true;
+            }
+            match self.frames.last_mut().map(|frame| &mut frame.kind) {
+                None if !self.root_found && local.as_ref() == "Ontology" => {
+                    attrs.remove("xsi:schemaLocation");
+                    let ontology = attrs
+                        .remove("ontologyIRI")
+                        .map(|value| resolve(&value, &base))
+                        .transpose()?;
+                    let version = attrs
+                        .remove("versionIRI")
+                        .map(|value| resolve(&value, &base))
+                        .transpose()?;
+                    let identity = OntologyId::try_new(ontology, version)
+                        .map_err(|_| Error::Syntax("versionIRI requires ontologyIRI"))?;
+                    output = Some(OntologyEvent::Ontology(identity));
+                    self.root_found = true;
+                    Kind::Root(Phase::Prefix)
+                }
+                None => return Err(Error::Syntax("expected exactly one Ontology root")),
+                Some(Kind::Root(phase)) => {
+                    let (next, kind) = Phase::member(local.as_ref(), &mut attrs, &base)?;
+                    if *phase > next {
+                        return Err(Error::Syntax("out-of-order ontology member"));
+                    }
+                    *phase = next;
+                    kind
+                }
+                Some(parent) => parent.child(
+                    local.as_ref(),
+                    &mut attrs,
+                    &base,
+                    &self.prefixes,
+                    &self.config,
+                )?,
+            }
+        };
+        attrs.exhausted()?;
+        self.frames.push(Frame {
+            base,
+            kind,
+            annotations: Vec::new(),
+            operands_started: false,
+        });
+        Ok(output)
+    }
+
+    pub(crate) fn end(&mut self) -> Result<Option<OntologyEvent>, Error> {
+        let frame = self
+            .frames
+            .pop()
+            .ok_or(Error::Syntax("unmatched end element"))?;
+        self.close(
+            frame.kind,
+            frame.base,
+            AxiomAnnotations::new(frame.annotations),
+        )
+    }
+
+    pub(super) fn push_range(&mut self, range: DataRange) -> Result<(), Error> {
+        match self.frames.last_mut().map(|frame| &mut frame.kind) {
+            Some(Kind::RangeAxiom {
+                range: slot @ None, ..
+            }) => *slot = Some(Box::new(range)),
+            Some(
+                Kind::DataRangeRestriction {
+                    range: slot @ None, ..
+                }
+                | Kind::DataCardinality(_, Some(_), slot @ None),
+            ) => *slot = Some(Box::new(range)),
+            Some(Kind::CompoundRange(_, operands)) => operands.push(range),
+            _ => return Err(Error::Syntax("data range outside range expression")),
+        }
+        Ok(())
+    }
+
+    pub(super) fn push_property(
+        &mut self,
+        property: ObjectPropertyExpression,
+    ) -> Result<(), Error> {
+        match self.frames.last_mut().map(|frame| &mut frame.kind) {
+            Some(Kind::Properties(axiom)) => axiom.push(property),
+            Some(Kind::Key { objects, .. }) => {
+                objects.push(property);
+                Ok(())
+            }
+            Some(
+                Kind::ValueRestriction {
+                    property: slot @ None,
+                    ..
+                }
+                | Kind::SelfRestriction(slot @ None),
+            ) => {
+                *slot = Some(property);
+                Ok(())
+            }
+            Some(Kind::Restriction {
+                property: slot @ None,
+                ..
+            }) => {
+                *slot = Some(property);
+                Ok(())
+            }
+            Some(Kind::PropertyChain(members)) => {
+                members.push(property);
+                Ok(())
+            }
+            _ => Err(Error::Syntax("unexpected object property expression")),
+        }
+    }
+
+    pub(super) fn push_class(&mut self, value: ClassExpression) -> Result<(), Error> {
+        match self.frames.last_mut().map(|f| &mut f.kind) {
+            Some(Kind::Classes(_, members) | Kind::BooleanClass(_, members)) => members.push(value),
+            Some(Kind::Restriction {
+                property: Some(_),
+                filler: slot @ None,
+                ..
+            }) => *slot = Some(value),
+            Some(
+                Kind::Properties(PropertyAxiom::ClassRelation {
+                    class: slot @ None, ..
+                })
+                | Kind::DataPropertyDomain(Some(_), slot @ None)
+                | Kind::ClassAssertion(slot @ None, None)
+                | Kind::Key {
+                    class: slot @ None, ..
+                },
+            ) => *slot = Some(value),
+            _ => return Err(Error::Syntax("unexpected class expression")),
+        }
+        Ok(())
+    }
+    pub(super) fn push_annotation_value(&mut self, value: AnnotationValue) -> Result<(), Error> {
+        match self.frames.last_mut().map(|f| &mut f.kind) {
+            Some(
+                Kind::Annotation {
+                    property: Some(_),
+                    value: slot @ None,
+                }
+                | Kind::AnnotationAssertion {
+                    subject: Some(_),
+                    value: slot @ None,
+                    ..
+                },
+            ) => *slot = Some(value),
+            Some(Kind::AnnotationAssertion {
+                subject: slot @ None,
+                ..
+            }) => {
+                *slot = Some(match value {
+                    AnnotationValue::Iri(iri) => AnnotationSubject::Iri(iri),
+                    AnnotationValue::AnonymousIndividual(blank) => {
+                        AnnotationSubject::AnonymousIndividual(blank)
+                    }
+                    AnnotationValue::Literal(_) => {
+                        return Err(Error::Syntax("invalid annotation subject"));
+                    }
+                });
+            }
+            Some(Kind::AnnotationRelation(
+                AnnotationRelation::Domain | AnnotationRelation::Range,
+                [Some(_), slot @ None],
+            )) => {
+                let AnnotationValue::Iri(iri) = value else {
+                    return Err(Error::Syntax("annotation domain or range requires an IRI"));
+                };
+                *slot = Some(iri);
+            }
+            _ => return Err(Error::Syntax("unexpected annotation value")),
+        }
+        Ok(())
+    }
+    pub(crate) fn in_text(&self) -> bool {
+        self.in_import()
+            || matches!(
+                self.frames.last().map(|f| &f.kind),
+                Some(Kind::TextValue(..))
+            )
+    }
+
+    pub(crate) fn in_import(&self) -> bool {
+        matches!(
+            self.frames.last(),
+            Some(Frame {
+                kind: Kind::Import(_),
+                ..
+            })
+        )
+    }
+
+    pub(crate) fn closed(&self) -> bool {
+        self.root_found && self.frames.is_empty()
+    }
+
+    pub(crate) fn append(&mut self, text: &str) -> Result<(), Error> {
+        check_text(text)?;
+        if let Some(Frame {
+            kind: Kind::Import(content) | Kind::TextValue(_, content),
+            ..
+        }) = self.frames.last_mut()
+        {
+            if text.len() > self.config.max_event_bytes - content.len() {
+                return Err(Error::ImportLimit {
+                    limit: self.config.max_event_bytes,
+                });
+            }
+            content.push_str(text);
+        } else if !text.chars().all(xml_space) {
+            return Err(Error::Syntax("unexpected ontology text"));
+        }
+        Ok(())
+    }
+}
