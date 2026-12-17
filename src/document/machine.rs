@@ -155,13 +155,9 @@ impl Machine {
                     *phase = next;
                     kind
                 }
-                Some(parent) => parent.child(
-                    local,
-                    &mut attrs,
-                    base,
-                    &mut self.terms,
-                    &self.config,
-                )?,
+                Some(parent) => {
+                    parent.child(local, &mut attrs, base, &mut self.terms, &self.config)?
+                }
             }
         };
         let scoped = attrs.scoped();
