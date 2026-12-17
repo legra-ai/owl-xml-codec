@@ -62,6 +62,31 @@ pub(super) struct Attributes<'a> {
     scoped: bool,
 }
 
+/// The form of a raw attribute name, found with one scan for its colon.
+#[derive(Clone, Copy)]
+enum KeyForm<'a> {
+    /// An `xmlns` or `xmlns:prefix` namespace declaration.
+    Binding(PrefixDeclaration<'a>),
+    /// A name without a prefix: its local part.
+    Unprefixed(&'a str),
+    /// A name with a prefix other than `xmlns`.
+    Prefixed,
+}
+
+impl<'a> KeyForm<'a> {
+    fn of(key: QName<'a>) -> Self {
+        let raw = key.into_inner();
+        match memchr::memchr(b':', raw.as_bytes()) {
+            None if raw == "xmlns" => Self::Binding(PrefixDeclaration::Default),
+            None => Self::Unprefixed(raw),
+            Some(colon) if &raw[..colon] == "xmlns" => {
+                Self::Binding(PrefixDeclaration::Named(&raw[colon + 1..]))
+            }
+            Some(_) => Self::Prefixed,
+        }
+    }
+}
+
 impl<'a> Attributes<'a> {
     pub(super) fn new() -> Self {
         Self {
@@ -105,7 +130,8 @@ impl<'a> Attributes<'a> {
                 attr.normalized_value(XmlVersion::Explicit1_0)?
             };
             check_text(&value)?;
-            if let Some(prefix) = attr.key.as_namespace_binding() {
+            let form = KeyForm::of(attr.key);
+            if let KeyForm::Binding(prefix) = form {
                 if bindings.contains(&attr.key) {
                     return Err(Error::Syntax("invalid XML attribute"));
                 }
@@ -127,10 +153,10 @@ impl<'a> Attributes<'a> {
                 resolver
                     .add(prefix, Namespace(&value))
                     .map_err(quick_xml::Error::from)?;
-            } else if attr.key.prefix().is_none() {
+            } else if let KeyForm::Unprefixed(local) = form {
                 // An unprefixed attribute is in no namespace: the default
                 // namespace does not apply to attributes.
-                let name = AttributeName::unprefixed(attr.key.local_name().into_inner());
+                let name = AttributeName::unprefixed(local);
                 if self.entries.iter().any(|entry| entry.name == name) {
                     return Err(Error::Syntax("invalid XML attribute"));
                 }

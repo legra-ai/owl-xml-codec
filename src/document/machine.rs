@@ -5,10 +5,11 @@ use owl_structural_model::{
     ObjectPropertyExpression, OntologyId,
 };
 use quick_xml::events::BytesStart;
-use quick_xml::name::{NamespaceResolver, ResolveResult};
+use quick_xml::name::NamespaceResolver;
 
 use super::attributes::*;
 use super::bases::Bases;
+use super::element_names::ElementNames;
 use super::frame::*;
 use super::property_axiom::*;
 use super::terms::{Terms, resolve};
@@ -23,6 +24,7 @@ pub(crate) struct Machine {
     pub(super) terms: Terms,
     pub(super) bases: Bases,
     pub(super) axiom_nodes: usize,
+    element_names: ElementNames,
     /// The ontology event completed by the last XML event, if any.
     pub(crate) output: Option<OntologyEvent>,
 }
@@ -36,6 +38,7 @@ impl Machine {
             root_found: false,
             frames: Vec::new(),
             axiom_nodes: 0,
+            element_names: ElementNames::default(),
             output: None,
         }
     }
@@ -75,10 +78,10 @@ impl Machine {
         }
         let mut attrs = Attributes::new();
         attrs.read(resolver, element, entities, self.config.max_event_bytes)?;
-        let (namespace, local) = resolver.resolve_element(element.name());
-        if !matches!(namespace, ResolveResult::Bound(value) if value.0 == OWL) {
-            return Err(Error::Syntax("expected an OWL namespace element"));
+        if attrs.scoped() {
+            self.element_names.scope_changed();
         }
+        let local = self.element_names.owl_local(resolver, element.name())?;
         let own_base = attrs
             .remove(AttributeName::XmlBase)
             .map(|reference| resolve(&reference, self.bases.current()))
@@ -94,7 +97,7 @@ impl Machine {
         if self.axiom_nodes > self.config.max_axiom_nodes {
             return Err(Error::StructureLimit("axiom nodes"));
         }
-        let annotation = local.as_ref() == "Annotation";
+        let annotation = local == "Annotation";
         let can_annotate = self.frames.last().is_some_and(|f| {
             matches!(
                 f.kind,
@@ -127,7 +130,7 @@ impl Machine {
                 self.frames.last_mut().unwrap().operands_started = true;
             }
             match self.frames.last_mut().map(|frame| &mut frame.kind) {
-                None if !self.root_found && local.as_ref() == "Ontology" => {
+                None if !self.root_found && local == "Ontology" => {
                     attrs.remove(AttributeName::XsiSchemaLocation);
                     let ontology = attrs
                         .remove(AttributeName::OntologyIri)
@@ -145,7 +148,7 @@ impl Machine {
                 }
                 None => return Err(Error::Syntax("expected exactly one Ontology root")),
                 Some(Kind::Root(phase)) => {
-                    let (next, kind) = Phase::member(local.as_ref(), &mut attrs, base)?;
+                    let (next, kind) = Phase::member(local, &mut attrs, base)?;
                     if *phase > next {
                         return Err(Error::Syntax("out-of-order ontology member"));
                     }
@@ -153,7 +156,7 @@ impl Machine {
                     kind
                 }
                 Some(parent) => parent.child(
-                    local.as_ref(),
+                    local,
                     &mut attrs,
                     base,
                     &mut self.terms,
@@ -183,11 +186,13 @@ impl Machine {
 
     /// Complete the frame of the element that just ended, which is no
     /// longer stacked.
+    #[inline]
     fn finish(&mut self, frame: Frame, resolver: &mut NamespaceResolver) -> Result<(), Error> {
         let scoped = frame.scoped;
         let event = self.close(frame.kind, AxiomAnnotations::new(frame.annotations));
         self.bases.leave(self.frames.len());
         if scoped {
+            self.element_names.scope_changed();
             resolver.pop();
         }
         event
