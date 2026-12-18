@@ -321,8 +321,7 @@ async fn data_value_restrictions_share_literal_and_range_round_trip() {
     );
     let p = iri("urn:p");
     let axiom = Axiom::sub_class_of(
-        ClassExpression::data_some_values_from(vec![p.clone(), iri("urn:q"), p.clone()], range)
-            .unwrap(),
+        ClassExpression::data_some_values_from(vec![p.clone()], range).unwrap(),
         ClassExpression::object_intersection_of(vec![
             ClassExpression::data_all_values_from(
                 vec![p.clone()],
@@ -374,7 +373,7 @@ async fn data_value_restrictions_reject_missing_misordered_and_excess_operands()
 
 #[tokio::test]
 async fn data_cardinalities_round_trip_defaults_and_nested_ranges() {
-    use owl_structural_model::{Cardinality, DataRange};
+    use owl_structural_model::{Cardinality, DataRange, UnaryDataRange};
     let input = br#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><SubClassOf><DataMinCardinality cardinality=" +000184467440737095516160 "><DataProperty IRI="urn:p"/></DataMinCardinality><ObjectIntersectionOf><DataMaxCardinality cardinality="-0"><DataProperty IRI="urn:q"/><DataOneOf><Literal datatypeIRI="http://www.w3.org/2001/XMLSchema#integer">01</Literal></DataOneOf></DataMaxCardinality><DataExactCardinality cardinality="2"><DataProperty IRI="urn:r"/><DataComplementOf><Datatype IRI="urn:d"/></DataComplementOf></DataExactCardinality></ObjectIntersectionOf></SubClassOf></Ontology>"#;
     let expected = OntologyEvent::Axiom(Box::new(Axiom::sub_class_of(
         ClassExpression::data_min_cardinality(
@@ -387,19 +386,28 @@ async fn data_cardinalities_round_trip_defaults_and_nested_ranges() {
                 Cardinality::from(0),
                 iri("urn:q"),
                 Some(
-                    DataRange::data_one_of(vec![
-                        OwlLiteral::typed("01", iri("http://www.w3.org/2001/XMLSchema#integer"))
+                    UnaryDataRange::try_new(
+                        DataRange::data_one_of(vec![
+                            OwlLiteral::typed(
+                                "01",
+                                iri("http://www.w3.org/2001/XMLSchema#integer"),
+                            )
                             .unwrap(),
-                    ])
+                        ])
+                        .unwrap(),
+                    )
                     .unwrap(),
                 ),
             ),
             ClassExpression::data_exact_cardinality(
                 Cardinality::from(2),
                 iri("urn:r"),
-                Some(DataRange::data_complement_of(DataRange::datatype(iri(
-                    "urn:d",
-                )))),
+                Some(
+                    UnaryDataRange::try_new(DataRange::data_complement_of(DataRange::datatype(
+                        iri("urn:d"),
+                    )))
+                    .unwrap(),
+                ),
             ),
         ])
         .unwrap(),

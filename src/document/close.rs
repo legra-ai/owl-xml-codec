@@ -2,14 +2,18 @@
 
 use owl_structural_model::{
     Axiom, AxiomAnnotations, ClassExpression, DataRange, EntityKind, FacetRestriction,
-    KeyProperties,
+    KeyProperties, UnaryDataRange,
 };
 
+use super::data_range_arity::DataRangeArity;
 use super::frame::*;
 use super::machine::*;
 use super::property_axiom::*;
 use super::terms::resolve;
 use crate::{Error, OntologyEvent};
+
+/// Syntax error for an n-ary range where OWL 2 requires a unary one.
+const UNARY_DATA_RANGE: &str = "a unary data range";
 
 impl Machine {
     /// Complete one popped frame.
@@ -108,7 +112,11 @@ impl Machine {
                 let axiom = if head_kind == EntityKind::Datatype {
                     Axiom::datatype_definition(head, *range)
                 } else {
-                    Axiom::data_property_range(head, *range)
+                    Axiom::data_property_range(
+                        head,
+                        UnaryDataRange::try_new(*range)
+                            .map_err(|_| Error::Syntax(UNARY_DATA_RANGE))?,
+                    )
                 };
                 OntologyEvent::Axiom(Box::new(axiom))
             }
@@ -144,17 +152,21 @@ impl Machine {
                 properties,
                 range: Some(range),
             } => {
+                let range = range.at_property_count(properties.len())?;
                 let expression = if some {
-                    ClassExpression::data_some_values_from(properties, *range)
+                    ClassExpression::data_some_values_from(properties, range)
                 } else {
-                    ClassExpression::data_all_values_from(properties, *range)
+                    ClassExpression::data_all_values_from(properties, range)
                 }
                 .map_err(|_| Error::Syntax("data restriction requires at least one property"))?;
                 self.push_class(expression)?;
                 return Ok(());
             }
             Kind::DataCardinality(form, Some(property), range) => {
-                let range = range.map(|range| *range);
+                let range = range
+                    .map(|range| UnaryDataRange::try_new(*range))
+                    .transpose()
+                    .map_err(|_| Error::Syntax(UNARY_DATA_RANGE))?;
                 let expression = match form {
                     CardinalityRestriction::Min(n) => {
                         ClassExpression::data_min_cardinality(n, property, range)

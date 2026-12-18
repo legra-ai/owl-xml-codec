@@ -4,7 +4,7 @@ use common::{read_all, read_available};
 use iri_rfc3987::Iri;
 use owl_structural_model::{
     Annotation, AnnotationValue, Axiom, AxiomAnnotations, ClassExpression, DataRange,
-    FacetRestriction, OntologyId, OwlLiteral,
+    FacetRestriction, OntologyId, OwlLiteral, UnaryDataRange,
 };
 use owl_xml_codec::{Config, Error, OntologyEvent, OwlXmlWriter, WriteLimits};
 use std::num::NonZeroUsize;
@@ -24,7 +24,7 @@ async fn data_property_schema_axioms_round_trip() {
         Axiom::data_property_domain(property.clone(), ClassExpression::named(iri("urn:class"))),
         Axiom::data_property_range(
             property.clone(),
-            DataRange::Datatype(iri("http://www.w3.org/2001/XMLSchema#string")),
+            UnaryDataRange::datatype(iri("http://www.w3.org/2001/XMLSchema#string")),
         ),
         Axiom::datatype_definition(
             iri("urn:defined"),
@@ -40,11 +40,14 @@ async fn data_property_schema_axioms_round_trip() {
         ),
         Axiom::data_property_range(
             property.clone(),
-            DataRange::data_complement_of(DataRange::datatype(iri("urn:defined"))),
+            UnaryDataRange::try_new(DataRange::data_complement_of(DataRange::datatype(iri(
+                "urn:defined",
+            ))))
+            .unwrap(),
         ),
         Axiom::data_property_range(
             property.clone(),
-            DataRange::data_complement_of(
+            UnaryDataRange::try_new(DataRange::data_complement_of(
                 DataRange::data_one_of(vec![
                     OwlLiteral::string("\r\n<&"),
                     OwlLiteral::typed("01", iri("http://www.w3.org/2001/XMLSchema#integer"))
@@ -56,7 +59,8 @@ async fn data_property_schema_axioms_round_trip() {
                     OwlLiteral::string("\r\n<&"),
                 ])
                 .unwrap(),
-            ),
+            ))
+            .unwrap(),
         ),
         Axiom::datatype_definition(
             iri("urn:positive"),
