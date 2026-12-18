@@ -65,7 +65,9 @@ impl Encoder<'_> {
             return Err(WriteError::Unsupported("nesting depth exceeds 64"));
         }
         let operands = match range {
-            DataRange::Datatype(iri) => return self.entity(EntityKind::Datatype, iri),
+            DataRange::Datatype(iri) | DataRange::NaryDatatype { datatype: iri, .. } => {
+                return self.entity(EntityKind::Datatype, iri);
+            }
             DataRange::DataIntersectionOf(operands) | DataRange::DataUnionOf(operands) => {
                 operands.as_slice()
             }

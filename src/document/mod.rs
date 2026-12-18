@@ -4,6 +4,7 @@ mod bases;
 mod child;
 mod close;
 mod close_remaining;
+mod data_range_arity;
 mod element_names;
 mod frame;
 mod machine;
