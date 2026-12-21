@@ -347,7 +347,7 @@ dependencies = [
 
 [[package]]
 name = "owl-xml-codec"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "horned-owl",
  "iri-namespace",

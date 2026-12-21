@@ -1,6 +1,6 @@
 [package]
 name = "owl-xml-codec"
-version = "0.0.9"
+version = "0.0.10"
 edition = "2024"
 rust-version = "1.99.1"
 description = "Streaming OWL 2 XML codec"
