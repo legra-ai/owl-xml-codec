@@ -41,7 +41,7 @@ values use the caller-provided document scope.
 Input, individual XML events, import text, prefix storage, and n-ary class
 axiom list operands have separate limits. The default class list limit is
 1024, configurable with `Config::with_class_operand_limit`. The reader reads
-XML only while the caller pulls, with at most 8 KiB of source read-ahead.
+XML only while the caller pulls, with one input buffer of source read-ahead, 8 KiB by default (see [Memory](#memory)).
 After an error it yields `Error::Failed`. Use a transactional consumer if a
 later parse error must roll back previously pulled events. Dropping a pending
 `next_event` future can discard input the tokenizer already consumed, which a
@@ -90,6 +90,98 @@ event and the prefix declarations retained for abbreviation. Each write
 awaits the Tokio sink, and `finish` closes the document and flushes the sink.
 Invalid events fail before writing. Sink failures and cancelled writes stop
 the writer and can leave a partial event.
+
+## Memory
+
+`Config::with_memory_budget` sets how many bytes the reader may hold in its
+two working buffers: the input buffer, and the tables that spare repeated
+IRIs a second parse. The budget changes speed and memory, never which events
+are read or when one is returned: an event is returned as soon as its bytes
+have arrived, whatever the size of the buffer.
+
+```rust
+use owl_xml_codec::{Config, MemoryBudget, MemoryBudgetError};
+
+fn frugal(config: Config) -> Result<Config, MemoryBudgetError> {
+    config.with_memory_budget(MemoryBudget::new(16 * 1024))
+}
+```
+
+`MemoryBudget` and `MemoryBudgetError` come from
+[`memory-budget`](https://docs.rs/memory-budget/latest/memory_budget/reader/),
+which the other codecs share. The smallest budget,
+`Config::MINIMUM_MEMORY_BUDGET`, is 512 bytes, and less is refused with
+`MemoryBudgetError`. Below 64 KiB the input buffer gets the whole budget,
+because small IRI tables cost more time than they save. From 64 KiB on, the
+tables get half, up to their full size. The default,
+`Config::DEFAULT_MEMORY_BUDGET`, is 2.9 MB: an input buffer of 8 KiB and
+full IRI tables, which grow only as a document uses distinct IRIs. An input
+buffer larger than 8 KiB starts at 8 KiB and doubles only while reads fill
+it, so a slow source never pays for a large budget.
+
+Time relative to the default, and peak heap (median of six hosted runners:
+AMD EPYC 9V74, Intel Xeon 8370C, 8573C and 6975P-C, and Neoverse-N2). The
+first document has 25 MB and 40,000 distinct names, the second 84 names used
+200,000 times:
+
+| Budget | Many names, in memory | Many names, `tokio::fs` | Few names, in memory | Peak heap, many names, in memory | Peak heap, few names |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 512 B | 1.02 | 3.5 | 1.23 | 5.5 KB | 3.4 KB |
+| 2 KiB | 1.01 | 1.54 | 1.22 | 7.0 KB | 4.9 KB |
+| 4 KiB | 1.00 | 1.16 | 1.22 | 9.1 KB | 6.9 KB |
+| 8 KiB | 1.00 | 0.99 | 1.22 | 13.2 KB | 11.0 KB |
+| 16 KiB | 1.00 | 0.91 | 1.21 | 21.3 KB | 19.2 KB |
+| 32 KiB | 1.00 | 0.85 | 1.21 | 37.7 KB | 35.6 KB |
+| 64 KiB | 1.01 | 0.87 | 1.00 | 63.3 KB | 54.8 KB |
+| 128 KiB | 1.00 | 0.83 | 1.00 | 122 KB | 87.6 KB |
+| 1 MiB | 0.98 | 0.79 | 1.00 | 952 KB | 546 KB |
+| default | 1.00 | 1.00 | 1.00 | 2,297 KB | 33.3 KB |
+
+The tables save a fifth of the time where a document repeats few names, and
+nothing where it has more names than they hold. Every read of a
+`tokio::fs::File` is a round trip to another thread, so there a larger input
+buffer pays, and the file holds a buffer of the same size.
+
+The budget is not a cap on the reader's heap. These parts depend on the
+document and come on top of it:
+
+| Memory | Limit |
+| --- | --- |
+| The current XML event | `with_state_limits`, 64 KiB by default |
+| Prefix declarations | `with_state_limits`, 64 by default |
+| Open elements and the axiom being read | `with_structure_limits`, `with_class_operand_limit` and `with_property_chain_limit` |
+| Namespace and entity declarations | the event limit |
+
+### Many documents
+
+`OwlXmlReader::into_buffers` drops the source and all state of its document
+and returns its `ReaderBuffers`; `OwlXmlReader::with_buffers` reads another
+document in them. Nothing of the earlier document carries over, also when it
+failed or was abandoned. An IRI is parsed only once for all documents that
+bind its prefix to the same namespace, or have the same base.
+
+```rust
+use owl_xml_codec::{Config, Error, OntologyEvent, OwlXmlReader, ReaderBuffers};
+use tokio::fs::File;
+
+async fn count_axioms(files: Vec<(File, Config)>) -> Result<usize, Error> {
+    let mut buffers = ReaderBuffers::new();
+    let mut axioms = 0;
+    for (file, config) in files {
+        let mut reader = OwlXmlReader::with_buffers(file, config, buffers);
+        while let Some(event) = reader.next_event().await? {
+            axioms += usize::from(matches!(event, OntologyEvent::Axiom(_)));
+        }
+        buffers = reader.into_buffers();
+    }
+    Ok(axioms)
+}
+```
+
+For documents of 1.5 to 5 KB that share many names, reuse saves about 7 % of
+the time in memory and 3 % through `tokio::fs`. There, reading a file known
+to be small with one `tokio::fs::read` and parsing it from memory takes a
+third less time.
 
 ## Performance
 

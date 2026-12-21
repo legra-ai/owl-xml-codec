@@ -6,6 +6,8 @@ use iri_namespace::{ExpansionError, PrefixLabel};
 use iri_rfc3987::Iri;
 use owl_structural_model::{Annotation, Axiom, OntologyId};
 
+mod budget;
+mod buffers;
 mod document;
 mod event_input;
 mod local_entities;
@@ -14,6 +16,8 @@ mod prefix_table;
 mod reader;
 mod writer;
 
+pub use buffers::ReaderBuffers;
+pub use memory_budget::reader::{MemoryBudget, MemoryBudgetError};
 pub use prefix_table::PrefixDeclarationError;
 pub use reader::OwlXmlReader;
 pub use writer::{OwlXmlWriter, WriteError, WriteLimits};
@@ -30,9 +34,18 @@ pub struct Config {
     pub(crate) max_depth: usize,
     pub(crate) max_axiom_nodes: usize,
     pub(crate) blank_node_scope: Option<Iri<String>>,
+    pub(crate) memory: budget::MemoryPlan,
 }
 
 impl Config {
+    /// The smallest memory budget: a 512-byte input buffer and no tables of
+    /// repeated IRIs.
+    pub const MINIMUM_MEMORY_BUDGET: MemoryBudget = budget::MemoryPlan::MINIMUM;
+
+    /// The default memory budget: an input buffer of 8 KiB, and full tables
+    /// of repeated IRIs, which grow only as a document uses distinct IRIs.
+    pub const DEFAULT_MEMORY_BUDGET: MemoryBudget = budget::MemoryPlan::DEFAULT;
+
     /// The default state budgets allow 64 KiB per XML event and 64 prefixes.
     pub const fn new(base: Iri<String>, max_bytes: NonZeroUsize) -> Self {
         Self {
@@ -45,6 +58,7 @@ impl Config {
             max_depth: 64,
             max_axiom_nodes: 4096,
             blank_node_scope: None,
+            memory: budget::MemoryPlan::DEFAULT_PLAN,
         }
     }
 
@@ -57,6 +71,23 @@ impl Config {
         self.max_event_bytes = max_event_bytes.get();
         self.max_prefixes = max_prefixes.get();
         self
+    }
+
+    /// Set the budget of the reader's two working buffers: the input buffer,
+    /// and the tables that spare repeated IRIs a second parse. It changes
+    /// speed and memory, never which events are read or when one is returned.
+    ///
+    /// The budget is *not* a cap on the reader's whole heap. What a document
+    /// forces the reader to hold comes on top, each part under its own
+    /// limit: the current XML event, the axiom being read, open elements,
+    /// and namespace, prefix and entity declarations.
+    ///
+    /// # Errors
+    ///
+    /// A budget below [`Config::MINIMUM_MEMORY_BUDGET`].
+    pub fn with_memory_budget(mut self, budget: MemoryBudget) -> Result<Self, MemoryBudgetError> {
+        self.memory = budget::MemoryPlan::try_new(budget)?;
+        Ok(self)
     }
 
     /// Bound nesting and total structural nodes in one axiom (defaults: 64 and 4096).

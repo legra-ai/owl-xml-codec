@@ -176,6 +176,16 @@ impl PrefixTable {
         self.map.expand_prefixed_name(abbreviated, SYNTAX)
     }
 
+    /// Whether this table and `other` bind `prefix` to the same namespace.
+    pub(crate) fn binds_as(&self, other: &Self, prefix: &str) -> bool {
+        match (self.by_label.get(prefix), other.by_label.get(prefix)) {
+            (Some(&here), Some(&there)) => {
+                self.namespaces[here].iri.as_str() == other.namespaces[there].iri.as_str()
+            }
+            _ => false,
+        }
+    }
+
     /// The namespace declared for `prefix`, trying the last one used first.
     fn expansion_namespace(&self, prefix: &str) -> Option<&Namespace> {
         if let Some(index) = self.last_expansion.get()
