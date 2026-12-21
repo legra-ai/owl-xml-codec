@@ -52,6 +52,23 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
     /// Validate and write one event, awaiting the sink before returning.
     pub async fn write_event(&mut self, event: &OntologyEvent) -> Result<(), WriteError> {
         self.check_stopped()?;
+        let (bytes, encoded) = self.encode_event(event);
+        let delivered = match encoded {
+            Ok(next) => self.deliver(&bytes, false).await.map(|()| next),
+            Err(error) => Err(error),
+        };
+        self.buffer = bytes;
+        let next = delivered?;
+        if let OntologyEvent::Prefix { name, iri } = event {
+            self.prefixes.declare(name.clone(), iri.clone())?;
+        }
+        self.stage = Stage::Members(next);
+        Ok(())
+    }
+
+    /// Encode one event into the reused buffer. The prefix table is borrowed
+    /// only here, never across an await, so that writing stays `Send`.
+    fn encode_event(&mut self, event: &OntologyEvent) -> (Vec<u8>, Result<Phase, WriteError>) {
         let had_scope = self.blank_scope.is_some();
         let mut output = Encoder {
             bytes: std::mem::take(&mut self.buffer),
@@ -68,17 +85,7 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
         } = output;
         // Only an event that is written may fix the blank-node scope.
         self.blank_scope = blank_scope.filter(|_| had_scope || encoded.is_ok());
-        let delivered = match encoded {
-            Ok(next) => self.deliver(&bytes, false).await.map(|()| next),
-            Err(error) => Err(error),
-        };
-        self.buffer = bytes;
-        let next = delivered?;
-        if let OntologyEvent::Prefix { name, iri } = event {
-            self.prefixes.declare(name.clone(), iri.clone())?;
-        }
-        self.stage = Stage::Members(next);
-        Ok(())
+        (bytes, encoded)
     }
 
     /// Encode one event in document order, returning the phase it enters.
