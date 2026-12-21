@@ -4,13 +4,11 @@ use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, name::NamespaceResolver};
 use tokio::io::AsyncRead;
 
+use crate::buffers::ReaderBuffers;
 use crate::document::{Machine, check_text};
 use crate::event_input::EventInput;
 use crate::local_entities::LocalEntities;
 use crate::{Config, Error, OntologyEvent};
-
-/// The source may read ahead by at most one buffer of this size.
-const READ_AHEAD: usize = 8192;
 
 type Source<R> = Reader<EventInput<R>>;
 
@@ -29,7 +27,8 @@ enum State {
 /// entity replacements are unsupported.
 ///
 /// An import event reports its resolved IRI. Callers decide how to load it.
-/// The source can read ahead up to 8 KiB, and the reader reads further XML
+/// The source can read ahead by one input buffer, 8 KiB by default (see
+/// [`Config::with_memory_budget`]), and the reader reads further XML
 /// events only while the caller pulls. After an error the reader yields
 /// [`Error::Failed`].
 ///
@@ -57,22 +56,40 @@ pub struct OwlXmlReader<R> {
 
 impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
     pub fn new(source: R, config: Config) -> Self {
+        Self::with_buffers(source, config, ReaderBuffers::new())
+    }
+
+    /// Read `source` in the buffers of an earlier reader.
+    #[must_use]
+    pub fn with_buffers(source: R, config: Config, buffers: ReaderBuffers) -> Self {
         let mut source = Reader::from_reader(EventInput::new(
             source,
-            READ_AHEAD,
+            config.memory,
             (config.max_bytes as u64).saturating_add(1),
+            buffers.block,
         ));
         source.config_mut().check_comments = true;
         Self {
             source,
-            buffer: Vec::new(),
-            machine: Machine::new(config),
+            buffer: buffers.event,
+            machine: Machine::new(config, buffers.machine),
             namespaces: NamespaceResolver::default(),
             entities: None,
             root_started: false,
             state: State::Fresh,
             pulling: false,
         }
+    }
+
+    /// Drop the source and all state of its document, and keep the buffers
+    /// for another one. The document need not have ended.
+    #[must_use]
+    pub fn into_buffers(self) -> ReaderBuffers {
+        ReaderBuffers::kept(
+            self.source.into_inner().into_block(),
+            self.buffer,
+            self.machine.into_buffers(),
+        )
     }
 
     /// Pull the next ontology event, or `None` once the document is complete.

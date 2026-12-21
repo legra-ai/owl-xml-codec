@@ -24,25 +24,12 @@ pub(crate) struct Machine {
     pub(super) terms: Terms,
     pub(super) bases: Bases,
     pub(super) axiom_nodes: usize,
-    element_names: ElementNames,
+    pub(super) element_names: ElementNames,
     /// The ontology event completed by the last XML event, if any.
     pub(crate) output: Option<OntologyEvent>,
 }
 
 impl Machine {
-    pub(crate) fn new(config: Config) -> Self {
-        Self {
-            terms: Terms::new(config.max_prefixes),
-            bases: Bases::new(config.base.clone()),
-            config,
-            root_found: false,
-            frames: Vec::new(),
-            axiom_nodes: 0,
-            element_names: ElementNames::default(),
-            output: None,
-        }
-    }
-
     /// Open a start tag's element.
     pub(crate) fn start(
         &mut self,
