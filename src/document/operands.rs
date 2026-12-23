@@ -116,7 +116,7 @@ pub(super) fn individual_frame(
 ) -> Result<Kind, Error> {
     let individual = match tag {
         "NamedIndividual" => Individual::Named(terms.entity_iri(attrs, base)?),
-        "AnonymousIndividual" => Individual::Anonymous(scoped_blank(attrs, scope)?),
+        "AnonymousIndividual" => Individual::Anonymous(scoped_blank(attrs, terms, scope)?),
         _ => return Err(Error::Syntax("expected individual")),
     };
     Ok(Kind::Individual(individual))
@@ -124,6 +124,7 @@ pub(super) fn individual_frame(
 
 fn scoped_blank(
     attrs: &mut Attributes<'_>,
+    terms: &mut Terms,
     scope: Option<&Iri<String>>,
 ) -> Result<BlankNodeId, Error> {
     let scope = scope.ok_or(Error::Unsupported(
@@ -133,6 +134,7 @@ fn scoped_blank(
     if !NcName::is_valid(&label) {
         return Err(Error::Syntax("nodeID must be an XML NCName"));
     }
+    terms.text.charge(scope.as_str().len() + label.len())?;
     BlankNodeId::try_new(scope.clone(), label.into_owned())
         .map_err(|_| Error::Syntax("invalid anonymous nodeID"))
 }
@@ -149,7 +151,7 @@ pub(super) fn annotation_value_frame(
         "AbbreviatedIRI" => Ok(Kind::TextValue(TextKind::AbbreviatedIri, String::new())),
         "Literal" => terms.literal_frame(attrs, base),
         "AnonymousIndividual" => Ok(Kind::AnnotationValue(AnnotationValue::AnonymousIndividual(
-            scoped_blank(attrs, blank_node_scope)?,
+            scoped_blank(attrs, terms, blank_node_scope)?,
         ))),
         _ => Err(Error::Syntax("annotation value required")),
     }

@@ -88,11 +88,26 @@ impl<'a> KeyForm<'a> {
 }
 
 impl<'a> Attributes<'a> {
+    /// The number of names in [`AttributeName`] other than
+    /// [`AttributeName::Other`]. An element with more attributes has one
+    /// that no element may carry.
+    const MAX_NAMES: usize = 12;
+
     pub(super) fn new() -> Self {
         Self {
             entries: SmallVec::new(),
             scoped: false,
         }
+    }
+
+    /// Refuse another attribute beside `prefixed` ones when there are as many
+    /// as there are names.
+    #[cold]
+    fn check_count(&self, prefixed: usize) -> Result<(), Error> {
+        if self.entries.len() + prefixed >= Self::MAX_NAMES {
+            return Err(Error::Unsupported("attribute"));
+        }
+        Ok(())
     }
 
     /// Read the attributes of `element` into this empty set, installing its
@@ -160,8 +175,13 @@ impl<'a> Attributes<'a> {
                 if self.entries.iter().any(|entry| entry.name == name) {
                     return Err(Error::Syntax("invalid XML attribute"));
                 }
+                // Names that differ and are known cannot exceed the number.
+                if matches!(name, AttributeName::Other(_)) {
+                    self.check_count(prefixed.len())?;
+                }
                 self.entries.push(Attribute { name, value });
             } else {
+                self.check_count(prefixed.len())?;
                 if prefixed.iter().any(|(key, _)| *key == attr.key) {
                     return Err(Error::Syntax("invalid XML attribute"));
                 }

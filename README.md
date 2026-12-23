@@ -38,11 +38,11 @@ annotation-property hierarchy, domain, and range axioms preserve their typed
 operands and leading axiom annotations. Anonymous annotation subjects and
 values use the caller-provided document scope.
 
-Input, individual XML events, import text, prefix storage, and n-ary class
-axiom list operands have separate limits. The default class list limit is
-1024, configurable with `Config::with_class_operand_limit`. The reader reads
+Everything the reader keeps of a document has a limit, listed under
+[Untrusted input](#untrusted-input). The reader reads
 XML only while the caller pulls, with one input buffer of source read-ahead, 8 KiB by default (see [Memory](#memory)).
-After an error it yields `Error::Failed`. Use a transactional consumer if a
+After an error it yields `Error::Failed`, and `OwlXmlReader::error_position`
+tells the byte offset and line of the XML event at which reading failed. Use a transactional consumer if a
 later parse error must roll back previously pulled events. Dropping a pending
 `next_event` future can discard input the tokenizer already consumed, which a
 partially read XML event cannot recover; the next call then returns
@@ -90,6 +90,33 @@ event and the prefix declarations retained for abbreviation. Each write
 awaits the Tokio sink, and `finish` closes the document and flushes the sink.
 Invalid events fail before writing. Sink failures and cancelled writes stop
 the writer and can leave a partial event.
+
+## Untrusted input
+
+A document can come from anyone. Whatever it holds, reading it ends in events
+or in a typed error, within these limits. Each is checked before the reader
+keeps more.
+
+| What the document can grow | Limit | Error |
+| --- | --- | --- |
+| The document | `Config::new` | `InputLimit` |
+| One XML event: a tag, text, comment, DOCTYPE | `with_state_limits`, 64 KiB by default | `EventLimit` |
+| The text of one element, over all its events | the event limit | `TextLimit` |
+| An `xml:base`, resolved against the outer ones | the event limit | `BaseLimit` |
+| Prefix declarations | `with_state_limits`, 64 by default | `PrefixDeclarationError::Limit` |
+| Namespace declarations in scope | 128 | `Xml` |
+| Open elements | `with_structure_limits`, 64 by default and at most `Config::MAX_DEPTH`, 256 | `DepthLimit` |
+| Structural nodes of one axiom | `with_structure_limits`, 4096 by default | `AxiomNodeLimit` |
+| Classes in one list | `with_class_operand_limit`, 1024 by default | `ClassOperandLimit` |
+| Members of a property chain | `with_property_chain_limit`, 1024 by default | `PropertyChainLimit` |
+| Individuals in one list | 1024 | `IndividualOperandLimit` |
+| Text of one axiom: IRIs, literals, anonymous individuals | `with_axiom_text_limit`, 4 MiB by default | `AxiomTextLimit` |
+| Such text of the whole document | 256 times the bytes read so far, and never less than 16 MiB | `ExpansionLimit` |
+
+The last two stop documents in which a few bytes stand for many: a short
+name for a long namespace or base, or a reference for a long entity. An
+entity cannot refer to another one, and the reader never loads an external
+one.
 
 ## Memory
 
@@ -142,15 +169,10 @@ nothing where it has more names than they hold. Every read of a
 `tokio::fs::File` is a round trip to another thread, so there a larger input
 buffer pays, and the file holds a buffer of the same size.
 
-The budget is not a cap on the reader's heap. These parts depend on the
-document and come on top of it:
-
-| Memory | Limit |
-| --- | --- |
-| The current XML event | `with_state_limits`, 64 KiB by default |
-| Prefix declarations | `with_state_limits`, 64 by default |
-| Open elements and the axiom being read | `with_structure_limits`, `with_class_operand_limit` and `with_property_chain_limit` |
-| Namespace and entity declarations | the event limit |
+The budget is not a cap on the reader's heap. The current XML event, the
+declarations, the open elements and the axiom being read depend on the
+document and come on top of it, within the limits of
+[Untrusted input](#untrusted-input).
 
 ### Many documents
 

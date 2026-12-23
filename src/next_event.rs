@@ -20,16 +20,17 @@ impl<'a> NextEvent<'a> {
             // Comments, CDATA, DOCTYPE and processing instructions, and
             // references, take the general path.
             [] | [b'<', b'!' | b'?', ..] | [b'&', ..] => false,
-            [b'<', b'/', rest @ ..] => memchr(b'>', rest).is_some(),
-            [b'<', rest @ ..] => Self::closes_start_tag(rest),
+            // The tokenizer gives quotes the same meaning in end tags,
+            // where they are always an error.
+            [b'<', rest @ ..] => Self::closes_tag(rest),
             // Text ends before the next markup or reference.
             text => memchr2(b'<', b'&', text).is_some(),
         }
     }
 
     /// Whether `tag`, the bytes after `<`, holds a `>` outside quoted
-    /// attribute values, which ends the start tag.
-    fn closes_start_tag(mut tag: &[u8]) -> bool {
+    /// attribute values, which ends the tag.
+    fn closes_tag(mut tag: &[u8]) -> bool {
         while let Some(at) = memchr3(b'>', b'"', b'\'', tag) {
             let quote = tag[at];
             if quote == b'>' {
@@ -39,6 +40,10 @@ impl<'a> NextEvent<'a> {
                 return false;
             };
             tag = &tag[at + 1 + close + 1..];
+            // Usually the last value ends the tag.
+            if matches!(tag, [b'>', ..] | [b'/', b'>', ..]) {
+                return true;
+            }
         }
         false
     }
@@ -67,6 +72,7 @@ mod tests {
         assert!(!complete("<Class IRI=\"a>"));
         assert!(!complete("<Class IRI='a'"));
         assert!(!complete("</Class"));
+        assert!(!complete("</Class'>"));
         assert!(!complete("text"));
         assert!(!complete("&amp;"));
         assert!(!complete("<!-- c -->"));

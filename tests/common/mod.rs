@@ -2,6 +2,8 @@
 
 #![allow(dead_code)]
 
+pub mod pieces;
+
 use std::future::Future;
 use std::pin::pin;
 use std::task::Poll;

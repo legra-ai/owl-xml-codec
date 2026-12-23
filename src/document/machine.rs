@@ -1,5 +1,6 @@
 //! The element state machine that turns XML events into ontology events.
 
+use iri_rfc3987::Iri;
 use owl_structural_model::{
     AnnotationSubject, AnnotationValue, AxiomAnnotations, ClassExpression, DataRange,
     ObjectPropertyExpression, OntologyId,
@@ -21,7 +22,7 @@ pub(crate) struct Machine {
     // bounded: one frame per open element, capped by the nesting depth limit;
     // frames hold the one axiom under construction, capped by the axiom node limit.
     pub(super) frames: Vec<Frame>,
-    pub(super) terms: Terms,
+    pub(crate) terms: Terms,
     pub(super) bases: Bases,
     pub(super) axiom_nodes: usize,
     pub(super) element_names: ElementNames,
@@ -61,7 +62,9 @@ impl Machine {
         entities: Option<&LocalEntities>,
     ) -> Result<Frame, Error> {
         if self.frames.len() >= self.config.max_depth {
-            return Err(Error::StructureLimit("nesting depth"));
+            return Err(Error::DepthLimit {
+                limit: self.config.max_depth,
+            });
         }
         let mut attrs = Attributes::new();
         attrs.read(resolver, element, entities, self.config.max_event_bytes)?;
@@ -69,21 +72,21 @@ impl Machine {
             self.element_names.scope_changed();
         }
         let local = self.element_names.owl_local(resolver, element.name())?;
-        let own_base = attrs
-            .remove(AttributeName::XmlBase)
-            .map(|reference| resolve(&reference, self.bases.current()))
-            .transpose()?;
-        let base = own_base.as_ref().unwrap_or_else(|| self.bases.current());
         if self.frames.len() == 1 {
             self.axiom_nodes = 0;
+            self.terms.text.begin_axiom()?;
         }
-        let Some(axiom_nodes) = self.axiom_nodes.checked_add(1) else {
-            return Err(Error::StructureLimit("axiom nodes"));
-        };
-        self.axiom_nodes = axiom_nodes;
-        if self.axiom_nodes > self.config.max_axiom_nodes {
-            return Err(Error::StructureLimit("axiom nodes"));
+        let own_base = attrs
+            .remove(AttributeName::XmlBase)
+            .map(|reference| self.own_base(&reference))
+            .transpose()?;
+        let base = own_base.as_ref().unwrap_or_else(|| self.bases.current());
+        if self.axiom_nodes == self.config.max_axiom_nodes {
+            return Err(Error::AxiomNodeLimit {
+                limit: self.config.max_axiom_nodes,
+            });
         }
+        self.axiom_nodes += 1;
         let annotation = local == "Annotation";
         let can_annotate = self.frames.last().is_some_and(|f| {
             matches!(
@@ -158,6 +161,18 @@ impl Machine {
             operands_started: false,
             scoped,
         })
+    }
+
+    /// The IRI of an `xml:base` attribute. Nested ones could otherwise grow
+    /// with every level.
+    fn own_base(&mut self, reference: &str) -> Result<Iri<String>, Error> {
+        let limit = self.config.max_event_bytes;
+        let base = resolve(reference, self.bases.current())?;
+        if base.as_str().len() > limit {
+            return Err(Error::BaseLimit { limit });
+        }
+        self.terms.text.charge(base.as_str().len())?;
+        Ok(base)
     }
 
     pub(crate) fn end(&mut self, resolver: &mut NamespaceResolver) -> Result<(), Error> {
@@ -335,10 +350,11 @@ impl Machine {
         }) = self.frames.last_mut()
         {
             if text.len() > self.config.max_event_bytes - content.len() {
-                return Err(Error::ImportLimit {
+                return Err(Error::TextLimit {
                     limit: self.config.max_event_bytes,
                 });
             }
+            self.terms.text.charge(text.len())?;
             content.push_str(text);
         } else if !text.chars().all(xml_space) {
             return Err(Error::Syntax("unexpected ontology text"));

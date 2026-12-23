@@ -3,7 +3,7 @@
 use iri_rfc3987::Iri;
 use rustc_hash::FxHashMap;
 
-use crate::Error;
+use crate::{Error, text_budget::TextBudget};
 
 /// IRIs keyed by their source text.
 ///
@@ -32,18 +32,22 @@ impl InternTable {
 
     /// The IRI for `key`, made and remembered when it is new and the table
     /// can hold it in `limit` bytes together with `other`. Whichever table
-    /// fills first has the room until it starts again.
+    /// fills first has the room until it starts again. `budget` is charged
+    /// for the IRI either way.
     pub(super) fn get_or_try_insert(
         &mut self,
         key: &str,
         other: &Self,
         limit: usize,
+        budget: &mut TextBudget,
         make: impl FnOnce() -> Result<Iri<String>, Error>,
     ) -> Result<Iri<String>, Error> {
         if let Some(iri) = self.entries.get(key) {
+            budget.charge(iri.as_str().len())?;
             return Ok(iri.clone());
         }
         let iri = make()?;
+        budget.charge(iri.as_str().len())?;
         let text = key.len() + iri.as_str().len();
         if self.has_room(text, limit - other.bytes()) {
             self.entries.insert(key.into(), iri.clone());
@@ -128,13 +132,17 @@ impl InternTable {
 
 #[cfg(test)]
 mod tests {
-    use super::{InternTable, Iri};
+    use super::{InternTable, Iri, TextBudget};
 
     fn insert(table: &mut InternTable, number: usize, limit: usize) {
         let key = format!("ex:name-{number}");
-        let made = table.get_or_try_insert(&key, &InternTable::default(), limit, || {
-            Ok(Iri::parse_owned(format!("http://example.org/{key}")).unwrap())
-        });
+        let made = table.get_or_try_insert(
+            &key,
+            &InternTable::default(),
+            limit,
+            &mut TextBudget::new(usize::MAX),
+            || Ok(Iri::parse_owned(format!("http://example.org/{key}")).unwrap()),
+        );
         assert_eq!(made.unwrap().as_str(), format!("http://example.org/{key}"));
     }
 

@@ -180,7 +180,7 @@ async fn boolean_class_list_stops_at_node_budget_before_eof() {
     );
     assert!(matches!(
         result,
-        Err(owl_xml_codec::Error::StructureLimit("axiom nodes"))
+        Err(owl_xml_codec::Error::AxiomNodeLimit { .. })
     ));
 }
 

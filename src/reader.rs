@@ -2,6 +2,7 @@
 
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, name::NamespaceResolver};
+use rdf_structural_model::DocumentPosition;
 use tokio::io::AsyncRead;
 
 use crate::buffers::ReaderBuffers;
@@ -30,7 +31,8 @@ enum State {
 /// The source can read ahead by one input buffer, 8 KiB by default (see
 /// [`Config::with_memory_budget`]), and the reader reads further XML
 /// events only while the caller pulls. After an error the reader yields
-/// [`Error::Failed`].
+/// [`Error::Failed`], and [`OwlXmlReader::error_position`] tells where the
+/// document could not be read.
 ///
 /// Cancellation: dropping a pending [`OwlXmlReader::next_event`] future can
 /// discard bytes the XML tokenizer already consumed, and the tokenizer cannot
@@ -49,6 +51,8 @@ pub struct OwlXmlReader<R> {
     entities: Option<LocalEntities>,
     root_started: bool,
     state: State,
+    /// Where reading failed on the document itself.
+    failed_at: Option<DocumentPosition>,
     /// Set while a pull is awaiting input; still set on entry only when the
     /// previous pull's future was dropped before it completed.
     pulling: bool,
@@ -77,6 +81,7 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
             entities: None,
             root_started: false,
             state: State::Fresh,
+            failed_at: None,
             pulling: false,
         }
     }
@@ -111,10 +116,24 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
             State::Reading => self.pull().await,
         };
         self.pulling = false;
-        if result.is_err() {
+        if let Err(error) = &result {
             self.state = State::Failed;
+            if error.is_in_document() {
+                self.failed_at = Some(self.source.get_ref().event_position());
+            }
         }
         result
+    }
+
+    /// Where the document could not be read further: the byte offset and
+    /// line of the start of the XML event (tag, text, comment and so on) at
+    /// which reading failed. It does not depend on how the source divides
+    /// its bytes into reads.
+    ///
+    /// `None` until reading fails, and also when that says nothing about the
+    /// document: the source failed or a read was cancelled.
+    pub const fn error_position(&self) -> Option<DocumentPosition> {
+        self.failed_at
     }
 
     fn check_config(&self) -> Result<(), Error> {
@@ -124,7 +143,9 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
             .as_ref()
             .is_some_and(|scope| scope.as_str().len() > config.max_event_bytes)
         {
-            return Err(Error::StructureLimit("blank-node scope bytes"));
+            return Err(Error::BlankNodeScopeLimit {
+                limit: config.max_event_bytes,
+            });
         }
         Ok(())
     }
@@ -173,8 +194,8 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
         } else {
             self.source.read_event_into_async(&mut self.buffer).await
         };
-        if self.source.buffer_position() > max_bytes as u64 || self.source.get_ref().limit_reached()
-        {
+        let consumed = self.source.get_ref().consumed();
+        if consumed > max_bytes as u64 {
             return Err(Error::InputLimit { limit: max_bytes });
         }
         if self.source.get_ref().exceeded() {
@@ -187,6 +208,7 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
             error => Error::Xml(error),
         })?;
         let machine = &mut self.machine;
+        machine.terms.text.read_to(consumed);
         match event {
             Event::Start(element) => {
                 Self::check_root(&mut self.root_started, self.entities.as_ref(), &element)?;
