@@ -203,6 +203,6 @@ async fn object_property_list_limit_fails_before_waiting_for_the_next_operand() 
     input.write_all(br#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><DisjointObjectProperties><ObjectProperty IRI="urn:a"/><ObjectProperty IRI="urn:b"/><ObjectInverseOf>"#).await.unwrap();
     let config = config().with_structure_limits(size(8), size(3));
     let (events, result) = read_available(source, &config).await;
-    assert!(matches!(result, Err(Error::StructureLimit("axiom nodes"))));
+    assert!(matches!(result, Err(Error::AxiomNodeLimit { .. })));
     assert!(matches!(events.as_slice(), [OntologyEvent::Ontology(_)]));
 }

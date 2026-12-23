@@ -103,17 +103,17 @@ async fn structure_limits_are_exact_and_fail_before_complete_input() {
     );
     assert!(matches!(
         events(xml, &config().with_structure_limits(nz(3), nz(5))).await,
-        Err(Error::StructureLimit("nesting depth"))
+        Err(Error::DepthLimit { .. })
     ));
     assert!(matches!(
         events(xml, &config().with_structure_limits(nz(4), nz(4))).await,
-        Err(Error::StructureLimit("axiom nodes"))
+        Err(Error::AxiomNodeLimit { .. })
     ));
     let (mut tx, rx) = tokio::io::duplex(2048);
     use tokio::io::AsyncWriteExt;
     tx.write_all(&xml[..xml.len() - 25]).await.unwrap();
     let (_, result) = read_available(rx, &config().with_structure_limits(nz(2), nz(5))).await;
-    assert!(matches!(result, Err(Error::StructureLimit(_))));
+    assert!(matches!(result, Err(Error::DepthLimit { limit: 2 })));
     drop(tx);
 }
 #[tokio::test]
@@ -219,7 +219,7 @@ async fn scope_authority_is_bounded_before_document_processing() {
         .with_blank_node_scope(scope.clone());
     assert!(matches!(
         events(b"", &cfg).await,
-        Err(Error::StructureLimit("blank-node scope bytes"))
+        Err(Error::BlankNodeScopeLimit { .. })
     ));
     let first = axiom(AnnotationValue::AnonymousIndividual(
         BlankNodeId::try_new(iri("urn:s"), "a".to_owned()).unwrap(),

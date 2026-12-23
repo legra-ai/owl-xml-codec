@@ -27,7 +27,7 @@ impl Machine {
     /// Read a document in the allocations of `buffers`.
     pub(crate) fn new(config: Config, buffers: MachineBuffers) -> Self {
         Self {
-            terms: Terms::new(config.max_prefixes, config.memory.terms, buffers.terms),
+            terms: Terms::new(&config, buffers.terms),
             bases: Bases::new(config.base.clone()),
             config,
             root_found: false,

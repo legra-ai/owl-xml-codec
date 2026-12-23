@@ -114,6 +114,6 @@ async fn key_size_limit_applies_before_waiting_for_open_operand() {
     input.write_all(br#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><HasKey><Class IRI="urn:c"/><DataProperty IRI="urn:p"/><DataProperty>"#).await.unwrap();
     let config = config().with_structure_limits(size(8), size(3));
     let (events, result) = read_available(source, &config).await;
-    assert!(matches!(result, Err(Error::StructureLimit("axiom nodes"))));
+    assert!(matches!(result, Err(Error::AxiomNodeLimit { .. })));
     assert!(matches!(events.as_slice(), [OntologyEvent::Ontology(_)]));
 }

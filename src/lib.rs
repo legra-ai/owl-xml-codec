@@ -14,11 +14,13 @@ mod local_entities;
 mod next_event;
 mod prefix_table;
 mod reader;
+mod text_budget;
 mod writer;
 
 pub use buffers::ReaderBuffers;
 pub use memory_budget::reader::{MemoryBudget, MemoryBudgetError};
 pub use prefix_table::PrefixDeclarationError;
+pub use rdf_structural_model::DocumentPosition;
 pub use reader::OwlXmlReader;
 pub use writer::{OwlXmlWriter, WriteError, WriteLimits};
 
@@ -33,11 +35,17 @@ pub struct Config {
     pub(crate) max_property_chain: usize,
     pub(crate) max_depth: usize,
     pub(crate) max_axiom_nodes: usize,
+    pub(crate) max_axiom_text: usize,
     pub(crate) blank_node_scope: Option<Iri<String>>,
     pub(crate) memory: budget::MemoryPlan,
 }
 
 impl Config {
+    /// The deepest nesting that [`Config::with_structure_limits`] accepts.
+    /// The structural values nest as deep as the document does, and
+    /// comparing, copying and dropping them recurses.
+    pub const MAX_DEPTH: usize = 256;
+
     /// The smallest memory budget: a 512-byte input buffer and no tables of
     /// repeated IRIs.
     pub const MINIMUM_MEMORY_BUDGET: MemoryBudget = budget::MemoryPlan::MINIMUM;
@@ -57,6 +65,7 @@ impl Config {
             max_property_chain: 1024,
             max_depth: 64,
             max_axiom_nodes: 4096,
+            max_axiom_text: 4 * 1024 * 1024,
             blank_node_scope: None,
             memory: budget::MemoryPlan::DEFAULT_PLAN,
         }
@@ -91,9 +100,23 @@ impl Config {
     }
 
     /// Bound nesting and total structural nodes in one axiom (defaults: 64 and 4096).
+    /// A depth above [`Config::MAX_DEPTH`] is lowered to it.
     pub const fn with_structure_limits(mut self, depth: NonZeroUsize, nodes: NonZeroUsize) -> Self {
-        self.max_depth = depth.get();
+        self.max_depth = if depth.get() < Self::MAX_DEPTH {
+            depth.get()
+        } else {
+            Self::MAX_DEPTH
+        };
         self.max_axiom_nodes = nodes.get();
+        self
+    }
+
+    /// Bound the bytes of all IRIs, literals and anonymous individuals in
+    /// one axiom (default: 4 MiB). A short name can stand for a long
+    /// namespace, base or entity, so the axiom can hold far more text than
+    /// the document has.
+    pub const fn with_axiom_text_limit(mut self, bytes: NonZeroUsize) -> Self {
+        self.max_axiom_text = bytes.get();
         self
     }
 
@@ -143,8 +166,10 @@ pub enum Error {
     InputLimit { limit: usize },
     #[error("OWL/XML XML event exceeds the {limit}-byte budget")]
     EventLimit { limit: usize },
-    #[error("OWL/XML import text exceeds the {limit}-byte budget")]
-    ImportLimit { limit: usize },
+    #[error("OWL/XML element text exceeds the {limit}-byte budget")]
+    TextLimit { limit: usize },
+    #[error("OWL/XML xml:base resolves to an IRI over the {limit}-byte budget")]
+    BaseLimit { limit: usize },
     #[error(transparent)]
     Prefix(#[from] PrefixDeclarationError),
     #[error("invalid OWL/XML abbreviated IRI: {0}")]
@@ -155,8 +180,16 @@ pub enum Error {
     IndividualOperandLimit { limit: usize },
     #[error("OWL/XML object property chain exceeds {limit} members")]
     PropertyChainLimit { limit: usize },
-    #[error("OWL/XML structural limit exceeded: {0}")]
-    StructureLimit(&'static str),
+    #[error("OWL/XML elements nest deeper than {limit}")]
+    DepthLimit { limit: usize },
+    #[error("OWL/XML axiom exceeds {limit} structural nodes")]
+    AxiomNodeLimit { limit: usize },
+    #[error("OWL/XML axiom exceeds {limit} bytes of text")]
+    AxiomTextLimit { limit: usize },
+    #[error("OWL/XML names and entities expand to more than {limit} bytes")]
+    ExpansionLimit { limit: u64 },
+    #[error("the configured blank-node scope exceeds the {limit}-byte event budget")]
+    BlankNodeScopeLimit { limit: usize },
     #[error("invalid OWL/XML: {0}")]
     Syntax(&'static str),
     #[error("unsupported OWL/XML construct: {0}")]
@@ -165,4 +198,14 @@ pub enum Error {
     Interrupted,
     #[error("the reader already failed and yields no further events")]
     Failed,
+}
+
+impl Error {
+    /// Whether the error is about the document, not about reading it.
+    pub(crate) const fn is_in_document(&self) -> bool {
+        !matches!(
+            self,
+            Self::Io(_) | Self::BlankNodeScopeLimit { .. } | Self::Interrupted | Self::Failed
+        )
+    }
 }

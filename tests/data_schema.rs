@@ -167,7 +167,7 @@ async fn data_property_list_stops_at_node_budget_before_eof() {
             .iter()
             .any(|event| matches!(event, OntologyEvent::Axiom(_)))
     );
-    assert!(matches!(result, Err(Error::StructureLimit("axiom nodes"))));
+    assert!(matches!(result, Err(Error::AxiomNodeLimit { .. })));
 }
 
 #[tokio::test]
@@ -178,10 +178,7 @@ async fn recursive_ranges_respect_reader_and_writer_depth_limits() {
             .with_structure_limits(limit(depth), limit(16));
         let result = read_all(xml.as_slice(), &config).await;
         if depth == 3 {
-            assert!(matches!(
-                result,
-                Err(Error::StructureLimit("nesting depth"))
-            ));
+            assert!(matches!(result, Err(Error::DepthLimit { .. })));
         } else {
             result.unwrap();
         }
@@ -229,7 +226,7 @@ async fn data_enumeration_stops_at_node_budget_before_eof() {
             .iter()
             .any(|event| matches!(event, OntologyEvent::Axiom(_)))
     );
-    assert!(matches!(result, Err(Error::StructureLimit("axiom nodes"))));
+    assert!(matches!(result, Err(Error::AxiomNodeLimit { .. })));
 }
 
 #[tokio::test]
@@ -272,5 +269,5 @@ async fn facet_literal_stops_at_node_budget_before_eof() {
             .iter()
             .any(|event| matches!(event, OntologyEvent::Axiom(_)))
     );
-    assert!(matches!(result, Err(Error::StructureLimit("axiom nodes"))));
+    assert!(matches!(result, Err(Error::AxiomNodeLimit { .. })));
 }

@@ -24,7 +24,11 @@ impl Machine {
                 self.terms.prefixes.declare(name.clone(), iri.clone())?;
                 OntologyEvent::Prefix { name, iri }
             }
-            Kind::Import(text) => OntologyEvent::Import(resolve(&text, self.bases.current())?),
+            Kind::Import(text) => {
+                let iri = resolve(&text, self.bases.current())?;
+                self.terms.text.charge(iri.as_str().len())?;
+                OntologyEvent::Import(iri)
+            }
             Kind::Declaration(Some(entity)) => {
                 OntologyEvent::Axiom(Box::new(Axiom::declaration(entity)))
             }

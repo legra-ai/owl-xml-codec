@@ -6,7 +6,7 @@ use iri_rfc3987::{Iri, IriRef};
 use super::attributes::{AttributeName, Attributes, xml_space};
 use super::frame::{Kind, TextKind};
 use super::intern_table::InternTable;
-use crate::{Error, prefix_table::PrefixTable};
+use crate::{Config, Error, prefix_table::PrefixTable, text_budget::TextBudget};
 
 /// What [`Terms`] hands to the next document.
 #[derive(Default)]
@@ -19,7 +19,7 @@ pub(super) struct TermBuffers {
 }
 
 /// Turns the IRI text of attributes and elements into IRIs.
-pub(super) struct Terms {
+pub(crate) struct Terms {
     pub(super) prefixes: PrefixTable,
     /// Expanded `abbreviatedIRI` values. Expansion is independent of the
     /// base, and prefixes are never redeclared, so entries stay valid.
@@ -32,13 +32,16 @@ pub(super) struct Terms {
     reference_base: Option<Iri<String>>,
     /// The most bytes both tables may take.
     limit: usize,
+    /// The text made so far.
+    pub(crate) text: TextBudget,
 }
 
 impl Terms {
     /// The most bytes both tables can take.
     pub(super) const MAX_BYTES: usize = 2 * InternTable::MAX_BYTES;
 
-    pub(super) fn new(max_prefixes: usize, limit: usize, buffers: TermBuffers) -> Self {
+    pub(super) fn new(config: &Config, buffers: TermBuffers) -> Self {
+        let limit = config.memory.terms;
         let TermBuffers {
             mut abbreviated,
             expanded_with,
@@ -48,12 +51,13 @@ impl Terms {
         abbreviated.fit(limit);
         references.fit(limit - abbreviated.bytes());
         Self {
-            prefixes: PrefixTable::new(max_prefixes),
+            prefixes: PrefixTable::new(config.max_prefixes),
             earlier: expanded_with.filter(|_| !abbreviated.is_empty()),
             abbreviated,
             references,
             reference_base,
             limit,
+            text: TextBudget::new(config.max_axiom_text),
         }
     }
 
@@ -77,10 +81,13 @@ impl Terms {
             self.keep_shared_prefixes();
         }
         let prefixes = &self.prefixes;
-        self.abbreviated
-            .get_or_try_insert(abbreviated, &self.references, self.limit, || {
-                prefixes.expand(abbreviated).map_err(Error::AbbreviatedIri)
-            })
+        self.abbreviated.get_or_try_insert(
+            abbreviated,
+            &self.references,
+            self.limit,
+            &mut self.text,
+            || prefixes.expand(abbreviated).map_err(Error::AbbreviatedIri),
+        )
     }
 
     /// Forget the earlier document's expansions, except under prefixes that
@@ -111,10 +118,13 @@ impl Terms {
             self.references.clear();
             self.reference_base = Some(base.clone());
         }
-        self.references
-            .get_or_try_insert(reference, &self.abbreviated, self.limit, || {
-                resolve(reference, base)
-            })
+        self.references.get_or_try_insert(
+            reference,
+            &self.abbreviated,
+            self.limit,
+            &mut self.text,
+            || resolve(reference, base),
+        )
     }
 
     /// The IRI of an entity element: its `IRI` or `abbreviatedIRI`.
@@ -148,6 +158,7 @@ impl Terms {
         let language = attrs
             .remove(AttributeName::XmlLang)
             .map(|value| value.into_owned());
+        self.text.charge(language.as_ref().map_or(0, String::len))?;
         if datatype.is_some() && language.is_some() {
             return Err(Error::Syntax("literal datatype and language conflict"));
         }
