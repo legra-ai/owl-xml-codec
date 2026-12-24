@@ -237,9 +237,9 @@ dependencies = [
 
 [[package]]
 name = "iri-namespace"
-version = "0.2.30"
+version = "0.2.39"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df186daa90d141d663ebbb9924d07e115dd1e12f83a2e1372832a295d6a025ad"
+checksum = "8cf342b22907a87dcf5f333c9f04eed05b8d9c4d6fac8a4a51ca185913b25209"
 dependencies = [
  "borrow-or-share",
  "iri-rfc3987",

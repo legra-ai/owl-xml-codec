@@ -13,7 +13,6 @@ use iri_namespace::{
     PrefixMapError, RedeclarationPolicy,
 };
 use iri_rfc3987::Iri;
-use rustc_hash::FxHashMap;
 
 /// The name syntax of every OWL/XML prefixed name.
 const SYNTAX: NameSyntax = NameSyntax::OwlXml;
@@ -57,8 +56,10 @@ pub(crate) struct PrefixTable {
     limit: usize,
     // bounded: one entry per declaration, capped by `limit`.
     namespaces: Vec<Namespace>,
+    /// Indices into `namespaces`, sorted by label: a search compares a few
+    /// labels, whatever labels a document chooses.
     // bounded: one entry per declaration, capped by `limit`.
-    by_label: FxHashMap<Box<str>, usize>,
+    by_label: Vec<usize>,
     last_expansion: Cell<Option<usize>>,
     last_abbreviation: Cell<Option<usize>>,
 }
@@ -78,7 +79,7 @@ impl PrefixTable {
             map: PrefixMap::new(RedeclarationPolicy::Reject),
             limit,
             namespaces: Vec::new(),
-            by_label: FxHashMap::default(),
+            by_label: Vec::new(),
             last_expansion: Cell::new(None),
             last_abbreviation: Cell::new(None),
         }
@@ -150,8 +151,10 @@ impl PrefixTable {
                 other.maximal = false;
             }
         }
-        self.by_label
-            .insert(label.as_str().into(), self.namespaces.len());
+        let at = self
+            .by_label
+            .partition_point(|&index| self.namespaces[index].label.as_str() < label.as_str());
+        self.by_label.insert(at, self.namespaces.len());
         self.namespaces.push(Namespace {
             label,
             iri,
@@ -178,12 +181,20 @@ impl PrefixTable {
 
     /// Whether this table and `other` bind `prefix` to the same namespace.
     pub(crate) fn binds_as(&self, other: &Self, prefix: &str) -> bool {
-        match (self.by_label.get(prefix), other.by_label.get(prefix)) {
-            (Some(&here), Some(&there)) => {
+        match (self.index_of(prefix), other.index_of(prefix)) {
+            (Some(here), Some(there)) => {
                 self.namespaces[here].iri.as_str() == other.namespaces[there].iri.as_str()
             }
             _ => false,
         }
+    }
+
+    /// The index of the namespace declared for `prefix`.
+    fn index_of(&self, prefix: &str) -> Option<usize> {
+        self.by_label
+            .binary_search_by(|&index| self.namespaces[index].label.as_str().cmp(prefix))
+            .ok()
+            .map(|at| self.by_label[at])
     }
 
     /// The namespace declared for `prefix`, trying the last one used first.
@@ -193,7 +204,7 @@ impl PrefixTable {
         {
             return Some(&self.namespaces[index]);
         }
-        let index = *self.by_label.get(prefix)?;
+        let index = self.index_of(prefix)?;
         self.last_expansion.set(Some(index));
         Some(&self.namespaces[index])
     }
@@ -216,7 +227,7 @@ impl PrefixTable {
         let Abbreviation::Prefixed { prefix, local } = self.map.abbreviate(iri, SYNTAX) else {
             return None;
         };
-        let index = self.by_label.get(prefix.as_str()).copied();
+        let index = self.index_of(prefix.as_str());
         // Reuse a binding only when it is the one the map chooses for every
         // IRI it prefixes: the first declaration of a maximal namespace.
         let reusable = index.is_some_and(|index| {
@@ -246,3 +257,6 @@ impl NcName {
         LocalGrammar::NcName.validate(value).is_ok()
     }
 }
+
+#[cfg(test)]
+mod tests;
