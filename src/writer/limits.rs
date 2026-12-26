@@ -1,6 +1,8 @@
 //! Write limits and typed write failures.
 use std::{io, num::NonZeroUsize};
 
+use rdf_structural_model::DocumentPosition;
+
 use crate::PrefixDeclarationError;
 
 /// Limits on one encoded event and stored prefix declarations.
@@ -25,6 +27,13 @@ pub enum WriteError {
     EventLimit { limit: usize },
     #[error(transparent)]
     Prefix(#[from] PrefixDeclarationError),
+    /// XML does not allow this comment. Nothing of the event was written,
+    /// so it can be written again without the comment.
+    #[error("the comment at line {} of its document cannot be written in XML: {reason}", position.line())]
+    Comment {
+        position: DocumentPosition,
+        reason: &'static str,
+    },
     #[error("writer stopped after an unsuccessful or interrupted sink operation")]
     Stopped,
 }

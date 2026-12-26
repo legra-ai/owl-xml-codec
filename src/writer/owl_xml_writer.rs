@@ -3,6 +3,7 @@
 use std::num::NonZeroUsize;
 
 use iri_rfc3987::Iri;
+use owl_structural_model::{Comment, EventComments};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use super::encoder::Encoder;
@@ -30,6 +31,8 @@ pub struct OwlXmlWriter<W> {
     max_depth: usize,
     stage: Stage,
     prefixes: WriterPrefixes,
+    /// Comments of the document came last, without an empty line after them.
+    needs_space: bool,
     stopped: bool,
     blank_scope: Option<Iri<String>>,
     // bounded: one encoded event, capped by `WriteLimits::event_bytes`;
@@ -46,6 +49,7 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
             max_depth: Config::DEFAULT_DEPTH,
             stage: Stage::Header,
             prefixes: WriterPrefixes::new(limits.prefixes),
+            needs_space: false,
             stopped: false,
             blank_scope: None,
             buffer: Vec::new(),
@@ -68,8 +72,20 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
 
     /// Validate and write one event, awaiting the sink before returning.
     pub async fn write_event(&mut self, event: &OntologyEvent) -> Result<(), WriteError> {
+        self.write_commented(event, EventComments::default()).await
+    }
+
+    /// Write one event with the comments above and beside it. The event
+    /// limit is for all of them together, and if the event or a comment is
+    /// refused, nothing is written. An empty line follows a comment that is
+    /// [detached](Comment::is_detached).
+    pub async fn write_commented(
+        &mut self,
+        event: &OntologyEvent,
+        comments: EventComments<'_>,
+    ) -> Result<(), WriteError> {
         self.check_stopped()?;
-        let (bytes, encoded) = self.encode_event(event);
+        let (bytes, encoded) = self.encode_event(event, comments);
         let delivered = match encoded {
             Ok(next) => self.deliver(&bytes, false).await.map(|()| next),
             Err(error) => Err(error),
@@ -80,12 +96,55 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
             self.prefixes.declare(name.clone(), iri.clone())?;
         }
         self.stage = Stage::Members(next);
+        self.needs_space = false;
         Ok(())
     }
 
-    /// Encode one event into the reused buffer. The prefix table is borrowed
-    /// only here, never across an await, so that writing stays `Send`.
-    fn encode_event(&mut self, event: &OntologyEvent) -> (Vec<u8>, Result<Phase, WriteError>) {
+    /// Write comments that belong to no event, each on lines of its own:
+    /// those of the document before its header or after [`Self::finish`],
+    /// and those between the last member and the end tag of the ontology. An
+    /// empty line follows one that is [detached](Comment::is_detached).
+    ///
+    /// Together they are limited as one event is.
+    pub async fn write_comments(&mut self, comments: &[Comment]) -> Result<(), WriteError> {
+        self.check_stopped()?;
+        let Some(last) = comments.last() else {
+            return Ok(());
+        };
+        let (bytes, encoded) = self.encode_with(|output, _| output.own_lines(comments));
+        let delivered = match encoded {
+            Ok(()) => {
+                let is_closed = matches!(self.stage, Stage::Closed);
+                self.deliver(&bytes, is_closed).await
+            }
+            Err(error) => Err(error),
+        };
+        self.buffer = bytes;
+        delivered?;
+        self.needs_space = !last.is_detached();
+        Ok(())
+    }
+
+    fn encode_event(
+        &mut self,
+        event: &OntologyEvent,
+        comments: EventComments<'_>,
+    ) -> (Vec<u8>, Result<Phase, WriteError>) {
+        let needs_space = self.needs_space && matches!(event, OntologyEvent::Ontology(_));
+        self.encode_with(|output, stage| {
+            output.comments_above(comments, needs_space)?;
+            let next = Self::encode(stage, event, output)?;
+            output.comments_beside(comments)?;
+            Ok(next)
+        })
+    }
+
+    /// Encode into the reused buffer. The prefix table is borrowed only
+    /// here, never across an await, so that writing stays `Send`.
+    fn encode_with<T>(
+        &mut self,
+        encode: impl FnOnce(&mut Encoder<'_>, &Stage) -> Result<T, WriteError>,
+    ) -> (Vec<u8>, Result<T, WriteError>) {
         let had_scope = self.blank_scope.is_some();
         let mut output = Encoder {
             bytes: std::mem::take(&mut self.buffer),
@@ -97,7 +156,7 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
             characters: &mut self.characters,
         };
         output.bytes.clear();
-        let encoded = Self::encode(&self.stage, event, &mut output);
+        let encoded = encode(&mut output, &self.stage);
         let Encoder {
             bytes, blank_scope, ..
         } = output;

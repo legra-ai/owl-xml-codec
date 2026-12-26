@@ -21,7 +21,7 @@ mod writer;
 
 pub use buffers::ReaderBuffers;
 pub use memory_budget::reader::{MemoryBudget, MemoryBudgetError};
-pub use owl_structural_model::{Comment, CommentPlace, EventNumber, Occurrences};
+pub use owl_structural_model::{Comment, CommentPlace, EventComments, EventNumber, Occurrences};
 pub use prefix_table::PrefixDeclarationError;
 pub use rdf_structural_model::DocumentPosition;
 pub use reader::OwlXmlReader;

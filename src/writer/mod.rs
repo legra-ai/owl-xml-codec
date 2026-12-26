@@ -1,6 +1,7 @@
 //! Streaming OWL/XML writer: one ontology event encoded and flushed per call.
 mod axiom;
 mod class_expression;
+mod comments;
 mod encoder;
 mod limits;
 mod node_id;
