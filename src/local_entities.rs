@@ -1,116 +1,176 @@
+//! The entities and attributes declared in the DOCTYPE.
+
+mod attribute_lists;
+mod cursor;
+mod declarations;
+mod expansion;
+#[cfg(test)]
+mod tests;
+
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
+use quick_xml::XmlVersion;
 use quick_xml::escape::resolve_predefined_entity;
+use quick_xml::events::BytesStart;
+use quick_xml::events::attributes::Attribute;
 
-use crate::{
-    Error,
-    document::{check_text, xml_space},
-    prefix_table::NcName,
-};
+use crate::prefix_table::NcName;
 
-/// The supported internal subset contains only text-only general entities.
+use crate::Error;
+use crate::document::{check_text, xml_space};
+use attribute_lists::AttributeLists;
+use declarations::Declarations;
+use expansion::{Entity, Expansion, character_reference};
+
+/// What the internal subset declares: general entities whose replacement
+/// text is character data, possibly built from references, and attributes
+/// with a default or a type other than `CDATA`. Nothing external is ever
+/// fetched, and parameter entities are not read. A declaration that cannot be
+/// used is an error only where the document uses it. Expansion depth, the
+/// total replacement text and what references and defaults add to the
+/// document are bounded by fixed limits.
+#[derive(Default)]
 pub(crate) struct LocalEntities {
+    // bounded: total replacement text capped by `expansion::MAX_EXPANDED_BYTES`.
+    entities: BTreeMap<String, Entity>,
+    attributes: AttributeLists,
+    /// Whether an external subset or a parameter entity was not read, which
+    /// may declare more.
+    incomplete: bool,
+    /// The name of the document element.
     pub(crate) root: String,
-    // bounded: declared in one DOCTYPE event, capped by the per-event input budget.
-    values: BTreeMap<String, String>,
 }
 
 impl LocalEntities {
-    pub(crate) fn parse(input: &str) -> Result<Self, Error> {
+    /// Parse the content of one `<!DOCTYPE ...>` event; `standalone` tells
+    /// whether the XML declaration calls the document that.
+    pub(crate) fn parse(input: &str, standalone: bool) -> Result<Self, Error> {
         check_text(input)?;
-        let name_end = input
-            .find(|c| xml_space(c) || c == '[')
-            .unwrap_or(input.len());
-        let (root, rest) = input.split_at(name_end);
-        let valid_name = match root.split_once(':') {
-            Some((prefix, local)) => NcName::is_valid(prefix) && NcName::is_valid(local),
-            None => NcName::is_valid(root),
-        };
-        if !valid_name {
-            return Err(Error::Syntax("invalid DOCTYPE root name"));
-        }
+        let declarations = Declarations::parse(input, standalone)?;
         let mut entities = Self {
-            root: root.to_owned(),
-            values: BTreeMap::new(),
+            entities: Expansion::new(&declarations.entities).expand_all()?,
+            incomplete: declarations.incomplete,
+            root: declarations.root.to_owned(),
+            ..Self::default()
         };
-        let rest = rest.trim_matches(xml_space);
-        if rest.is_empty() {
-            return Ok(entities);
-        }
-        let mut subset = rest
-            .strip_prefix('[')
-            .ok_or(Error::Unsupported("external XML subset"))?
-            .strip_suffix(']')
-            .ok_or(Error::Syntax("unterminated XML internal subset"))?
-            .trim_start_matches(xml_space);
-        while !subset.is_empty() {
-            let declaration = subset
-                .strip_prefix("<!ENTITY")
-                .ok_or(Error::Unsupported("XML internal subset declaration"))?;
-            let (name, rest) = entity_name(declaration)?;
-            let quote = match rest.as_bytes().first() {
-                Some(b'\'') => '\'',
-                Some(b'"') => '"',
-                _ => return Err(Error::Unsupported("external or unquoted XML entity")),
-            };
-            let (value, tail) = rest[1..]
-                .split_once(quote)
-                .ok_or(Error::Syntax("unterminated XML entity value"))?;
-            if value.contains(['<', '&', '%']) || value.contains("]]>") {
-                return Err(Error::Unsupported(
-                    "XML entity replacement is not plain text",
-                ));
-            }
-            if resolve_predefined_entity(name).is_some() {
-                return Err(Error::Unsupported("predefined XML entity redeclaration"));
-            }
-            let value = value.replace("\r\n", "\n").replace('\r', "\n");
-            if entities.values.insert(name.to_owned(), value).is_some() {
-                return Err(Error::Unsupported("duplicate XML entity declaration"));
-            }
-            subset = tail
-                .trim_start_matches(xml_space)
-                .strip_prefix('>')
-                .ok_or(Error::Syntax("unexpected XML entity declaration suffix"))?
-                .trim_start_matches(xml_space);
-        }
+        entities.attributes = AttributeLists::new(&declarations.attributes, &entities)?;
         Ok(entities)
     }
 
-    pub(crate) fn get(&self, name: &str) -> Option<&str> {
-        self.values.get(name).map(String::as_str)
+    /// The error for a reference to an entity that is not declared.
+    fn undeclared(&self) -> Error {
+        if self.incomplete {
+            Error::ExternalSubset
+        } else {
+            Error::Syntax("undeclared XML entity")
+        }
     }
 
-    /// Bound expansion before asking the tokenizer to allocate normalized values.
-    pub(crate) fn attribute_bytes(&self, value: &[u8]) -> usize {
-        let mut bytes = value.len();
+    /// The text of a declared entity.
+    fn declared(&self, name: &str) -> Result<&expansion::Replacement, Error> {
+        match self.entities.get(name) {
+            Some(Entity::Text(replacement)) => Ok(replacement),
+            Some(Entity::Markup) => Err(Error::Unsupported("XML entity with markup in its text")),
+            Some(Entity::External(name)) => Err(Error::ExternalEntity {
+                name: name.to_string(),
+            }),
+            Some(Entity::Undeclared) | None => Err(self.undeclared()),
+        }
+    }
+
+    /// The replacement of a reference in text.
+    pub(crate) fn expand(&self, name: &str) -> Result<&str, Error> {
+        match resolve_predefined_entity(name) {
+            Some(replacement) => Ok(replacement),
+            None => Ok(&self.declared(name)?.text),
+        }
+    }
+
+    /// The start tag `element` with the attributes that the DOCTYPE gives it,
+    /// and how many bytes that adds; `None` if it gives none.
+    pub(crate) fn complete(
+        &self,
+        element: &BytesStart<'_>,
+        limit: usize,
+    ) -> Result<Option<(BytesStart<'static>, usize)>, Error> {
+        if self.attributes.is_empty() {
+            return Ok(None);
+        }
+        self.attributes.complete(element, self, limit)
+    }
+
+    /// How many bytes longer `replacement` is than the reference to a name of
+    /// `name` bytes.
+    const fn growth(name: usize, replacement: &str) -> usize {
+        replacement.len().saturating_sub(name + "&;".len())
+    }
+
+    /// The normalized value of an attribute, expanding character, predefined
+    /// and declared entities.
+    pub(crate) fn normalize<'a>(&self, attr: &Attribute<'a>) -> Result<Cow<'a, str>, Error> {
+        if (self.entities.is_empty() && !self.incomplete) || !attr.value.contains('&') {
+            return Ok(attr.normalized_value(XmlVersion::Explicit1_0)?);
+        }
+        self.normalized(&attr.value).map(Cow::Owned)
+    }
+
+    /// The normalized value written as `raw` in an attribute.
+    ///
+    /// Here and not in quick-xml, which reads a replacement text again: the
+    /// references in these are resolved, so their `&` is a character.
+    fn normalized(&self, raw: &str) -> Result<String, Error> {
+        let mut value = String::with_capacity(raw.len());
+        let mut rest = raw;
+        while let Some((before, after)) = rest.split_once('&') {
+            push_spaced(&mut value, &before.replace("\r\n", "\n"));
+            let (reference, tail) = after
+                .split_once(';')
+                .ok_or(Error::Syntax("unterminated XML entity reference"))?;
+            if let Some(number) = reference.strip_prefix('#') {
+                value.push(character_reference(number)?);
+            } else if let Some(predefined) = resolve_predefined_entity(reference) {
+                value.push_str(predefined);
+            } else {
+                value.push_str(self.declared(reference)?.attribute());
+            }
+            rest = tail;
+        }
+        push_spaced(&mut value, &rest.replace("\r\n", "\n"));
+        Ok(value)
+    }
+
+    /// What the references in `value` add to it.
+    pub(crate) fn added_bytes(&self, value: &[u8]) -> usize {
+        let mut bytes = 0usize;
         for reference in value.split(|&byte| byte == b'&').skip(1) {
             let Some(end) = reference.iter().position(|&byte| byte == b';') else {
                 continue;
             };
             if let Ok(name) = std::str::from_utf8(&reference[..end])
-                && let Some(replacement) = self.get(name)
+                && let Some(Entity::Text(replacement)) = self.entities.get(name)
             {
-                bytes = bytes.saturating_add(replacement.len().saturating_sub(end + 2));
+                bytes = bytes.saturating_add(Self::growth(end, &replacement.text));
             }
         }
         bytes
     }
 }
 
-fn entity_name(declaration: &str) -> Result<(&str, &str), Error> {
-    let trimmed = declaration.trim_start_matches(xml_space);
-    if trimmed.len() == declaration.len() {
-        return Err(Error::Syntax("expected whitespace before XML entity name"));
+/// Check that `name` is an XML name with at most one colon in it.
+fn check_qualified(name: &str) -> Result<(), Error> {
+    let valid = match name.split_once(':') {
+        Some((prefix, local)) => NcName::is_valid(prefix) && NcName::is_valid(local),
+        None => NcName::is_valid(name),
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(Error::Syntax("invalid XML name in the DOCTYPE"))
     }
-    if trimmed.starts_with('%') {
-        return Err(Error::Unsupported("XML parameter entity"));
-    }
-    let (name, rest) = trimmed
-        .split_once(xml_space)
-        .ok_or(Error::Syntax("expected XML entity name and value"))?;
-    if !NcName::is_valid(name) {
-        return Err(Error::Syntax("invalid XML entity name"));
-    }
-    Ok((name, rest.trim_start_matches(xml_space)))
+}
+
+/// Append `text` with a space for each tab and line end.
+fn push_spaced(value: &mut String, text: &str) {
+    value.extend(text.chars().map(|c| if xml_space(c) { ' ' } else { c }));
 }

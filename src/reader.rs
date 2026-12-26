@@ -24,9 +24,9 @@ enum State {
 
 /// Decodes UTF-8 XML 1.0 OWL/XML and yields one ontology event per pull.
 ///
-/// A DOCTYPE may declare document-local, text-only general entities within the
-/// event budget. External subsets, nested entity references, and markup in
-/// entity replacements are unsupported.
+/// A DOCTYPE may declare entities, and attributes with a default. Nothing
+/// external is ever fetched: a reference to an external entity, or to one that
+/// an external DTD may declare, is refused.
 ///
 /// An import event reports its resolved IRI. Callers decide how to load it.
 /// The source can read ahead by one input buffer, 8 KiB by default (see
@@ -50,6 +50,8 @@ pub struct OwlXmlReader<R> {
     // nesting depth limit and the per-event input budget.
     namespaces: NamespaceResolver,
     entities: Option<LocalEntities>,
+    /// Whether the XML declaration says `standalone="yes"`.
+    standalone: bool,
     root_started: bool,
     state: State,
     /// Where reading failed on the document itself.
@@ -83,6 +85,7 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
             machine: Machine::new(config, buffers.machine),
             namespaces,
             entities: None,
+            standalone: false,
             root_started: false,
             state: State::Fresh,
             failed_at: None,
@@ -181,6 +184,25 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
         Ok(())
     }
 
+    /// The start tag with the attributes that a DOCTYPE gives it, which count
+    /// as text of the axiom.
+    fn complete<'e>(
+        machine: &mut Machine,
+        entities: Option<&LocalEntities>,
+        element: BytesStart<'e>,
+    ) -> Result<BytesStart<'e>, Error> {
+        let limit = machine.config.max_event_bytes;
+        let completed = match entities {
+            Some(entities) => entities.complete(&element, limit)?,
+            None => None,
+        };
+        let Some((completed, added)) = completed else {
+            return Ok(element);
+        };
+        machine.terms.text.charge(added)?;
+        Ok(completed)
+    }
+
     /// Read and apply one XML event; the machine holds the ontology event it
     /// completes.
     async fn read_event(&mut self) -> Result<(), Error> {
@@ -216,10 +238,12 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
         match event {
             Event::Start(element) => {
                 Self::check_root(&mut self.root_started, self.entities.as_ref(), &element)?;
+                let element = Self::complete(machine, self.entities.as_ref(), element)?;
                 machine.start(&mut self.namespaces, &element, self.entities.as_ref())?;
             }
             Event::Empty(element) => {
                 Self::check_root(&mut self.root_started, self.entities.as_ref(), &element)?;
+                let element = Self::complete(machine, self.entities.as_ref(), element)?;
                 machine.empty(&mut self.namespaces, &element, self.entities.as_ref())?;
             }
             Event::End(_) => {
@@ -244,9 +268,11 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
                     machine.append(c.encode_utf8(&mut [0; 4]))?;
                 } else {
                     let name = value.as_ref();
-                    let replacement = quick_xml::escape::resolve_predefined_entity(name)
-                        .or_else(|| self.entities.as_ref().and_then(|table| table.get(name)))
-                        .ok_or(Error::Unsupported("undeclared XML entity"))?;
+                    let replacement = match &self.entities {
+                        Some(entities) => entities.expand(name)?,
+                        None => quick_xml::escape::resolve_predefined_entity(name)
+                            .ok_or(Error::Syntax("undeclared XML entity"))?,
+                    };
                     machine.append(replacement)?;
                 }
             }
@@ -266,13 +292,15 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
                 {
                     return Err(Error::Unsupported("only UTF-8 XML 1.0"));
                 }
+                self.standalone =
+                    matches!(value.standalone(), Some(Ok(value)) if value.as_ref() == "yes");
             }
             Event::Decl(_) => return Err(Error::Syntax("unexpected XML event")),
             Event::DocType(value) => {
                 if self.root_started || self.entities.is_some() {
                     return Err(Error::Syntax("DOCTYPE must occur once before the root"));
                 }
-                let dtd = LocalEntities::parse(value.as_ref())?;
+                let dtd = LocalEntities::parse(&value.xml10_content(), self.standalone)?;
                 if !self.buffer.starts_with(b"<!DOCTYPE")
                     || !self
                         .buffer

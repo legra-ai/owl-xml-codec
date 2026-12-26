@@ -211,6 +211,18 @@ pub enum Error {
     AxiomTextLimit { limit: usize },
     #[error("OWL/XML names and entities expand to more than {limit} bytes")]
     ExpansionLimit { limit: u64 },
+    /// The document uses an entity that is not in it.
+    #[error("XML entity {name} is external, and nothing external is ever fetched")]
+    ExternalEntity { name: String },
+    /// The document uses an entity that it does not declare itself. Its
+    /// DOCTYPE names an external DTD or refers to a parameter entity, which
+    /// may declare it.
+    #[error("undeclared XML entity: the external DTD and parameter entities were not read")]
+    ExternalSubset,
+    #[error("XML entity references nest deeper than {limit}")]
+    EntityDepthLimit { limit: usize },
+    #[error("expanded XML entity text exceeds the {limit}-byte budget")]
+    EntityExpansionLimit { limit: usize },
     #[error("the configured blank-node scope exceeds the {limit}-byte event budget")]
     BlankNodeScopeLimit { limit: usize },
     #[error("invalid OWL/XML: {0}")]

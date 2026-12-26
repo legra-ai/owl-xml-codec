@@ -146,14 +146,28 @@ async fn many_declarations_end_at_their_limit() {
     ));
 }
 
-/// Entities stand for text only, so they cannot multiply one another. What
-/// remains is one long entity used often.
+/// Entities that refer to one another end at the limits for their text and
+/// their depth. What remains is one long entity used often.
 #[tokio::test]
 async fn entities_cannot_multiply() {
-    let document = "<!DOCTYPE Ontology [<!ENTITY a \"ha\"><!ENTITY b \"&a;&a;\">]>";
+    let mut declarations = String::from("<!ENTITY a0 'hahahahaha'>");
+    for level in 1..10 {
+        let previous = format!("&a{};", level - 1).repeat(10);
+        write!(declarations, "<!ENTITY a{level} '{previous}'>").unwrap();
+    }
+    let document = format!("<!DOCTYPE Ontology [{declarations}]>");
     assert!(matches!(
-        error(document, config()).await,
-        Error::Unsupported(_)
+        error(&document, config()).await,
+        Error::EntityExpansionLimit { limit: 1_048_576 }
+    ));
+    let mut declarations = String::from("<!ENTITY a0 'ha'>");
+    for level in 1..20 {
+        write!(declarations, "<!ENTITY a{level} '&a{};'>", level - 1).unwrap();
+    }
+    let document = format!("<!DOCTYPE Ontology [{declarations}]>");
+    assert!(matches!(
+        error(&document, config()).await,
+        Error::EntityDepthLimit { limit: 16 }
     ));
     let long = "x".repeat(60_000);
     let entity = format!("<!DOCTYPE Ontology [<!ENTITY a \"{long}\">]>{OPEN}");
@@ -172,6 +186,38 @@ async fn entities_cannot_multiply() {
     assert!(matches!(
         error(&repeated, config()).await,
         Error::ExpansionLimit { .. }
+    ));
+}
+
+/// An attribute default stands for as much as an entity: it counts for the
+/// tag, for the axiom and for the document.
+#[tokio::test]
+async fn attribute_defaults_cannot_multiply() {
+    let long = "x".repeat(60_000);
+    let head = |list: &str| format!("<!DOCTYPE Ontology [{list}]>{OPEN}");
+    let base = head(&format!("<!ATTLIST Class xml:base CDATA 'urn:{long}'>"));
+    let one_axiom = format!(
+        "{base}<EquivalentClasses>{}",
+        "<Class IRI=\"urn:a\"/>".repeat(1_000)
+    );
+    assert!(matches!(
+        error(&one_axiom, config()).await,
+        Error::AxiomTextLimit { .. }
+    ));
+    let many_axioms = format!(
+        "{base}{}",
+        "<Declaration><Class IRI=\"urn:a\"/></Declaration>".repeat(100_000)
+    );
+    assert!(matches!(
+        error(&many_axioms, config()).await,
+        Error::ExpansionLimit { .. }
+    ));
+    let two = head(&format!(
+        "<!ENTITY l '{long}'><!ATTLIST Class IRI CDATA 'urn:&l;' xml:base CDATA 'urn:&l;'>"
+    ));
+    assert!(matches!(
+        error(&format!("{two}<Declaration><Class/>"), config()).await,
+        Error::EventLimit { .. }
     ));
 }
 

@@ -36,21 +36,8 @@ text'>]>
 }
 
 #[tokio::test]
-async fn refuses_nonlocal_nested_or_out_of_order_declarations() {
+async fn refuses_misplaced_or_invalid_doctypes() {
     const ROOT: &str = r#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"/>"#;
-    for prolog in [
-        r#"<!DOCTYPE Ontology SYSTEM "https://example.invalid/owl.dtd">"#,
-        r#"<!DOCTYPE Ontology [<!ENTITY p SYSTEM "https://example.invalid/value">]>"#,
-        r#"<!DOCTYPE Ontology [<!ENTITY % p "value">%p;]>"#,
-        r#"<!DOCTYPE Ontology [<!ENTITY p "&p;&p;">]>"#,
-        r#"<!DOCTYPE Ontology [<!ENTITY p "<Import>urn:x</Import>">]>"#,
-        r#"<!DOCTYPE Ontology [<!ATTLIST Ontology ontologyIRI CDATA "urn:x">]>"#,
-    ] {
-        let xml = format!("{prolog}{ROOT}");
-        let (events, result) = read_until_error(xml.as_bytes(), &config()).await;
-        assert!(matches!(result, Err(Error::Unsupported(_))), "{prolog}");
-        assert!(events.is_empty());
-    }
     for xml in [
         format!("<!DOCTYPE Wrong>{ROOT}"),
         format!("<!doctype Ontology>{ROOT}"),

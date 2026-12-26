@@ -75,10 +75,7 @@ Ontology annotations are emitted as `OntologyEvent::OntologyAnnotation`
 between imports and axioms. They use the same nested annotation, scope, and
 size limits as axiom annotations. Unlisted productions remain outside the reader slice. Unsupported input produces a
 typed error. The [pinned W3C OWL 2 Primer example](tests/w3c/SOURCE.md) round-trips all
-113 axioms directly, including its two local namespace entities. The reader
-supports a bounded internal DOCTYPE subset with plain-text general entities in
-attribute values and element text. External subsets, parameter and
-nested entities, and replacement markup are unsupported. Namespace declarations
+113 axioms directly, including its two local namespace entities. Namespace declarations
 are normalized before comparing names or applying scope. Full conformance suite
 qualification remains open.
 
@@ -119,9 +116,26 @@ The defaults take the axioms of large ontologies. A server that reads many
 documents of unknown senders at once should set lower ones.
 
 The last two stop documents in which a few bytes stand for many: a short
-name for a long namespace or base, or a reference for a long entity. An
-entity cannot refer to another one, and the reader never loads an external
-one.
+name for a long namespace or base, a reference for a long entity, or an element
+for the long defaults of its attributes. Entities that refer to others may do so
+16 deep (`EntityDepthLimit`), and the text of all entities, and that of all
+attribute defaults, may take 1 MiB (`EntityExpansionLimit`).
+
+## Document types
+
+A `<!DOCTYPE>` may declare the entities that OWL/XML files often use for
+their namespaces. Nothing external is ever fetched. The declarations count as
+XML 1.0 says:
+
+| In the DOCTYPE | What the reader does |
+| --- | --- |
+| Entity with text | expands it, with the references in it; the first declaration of a name counts |
+| Entity with markup in its text | refuses a reference to it |
+| External entity | refuses a reference to it (`Error::ExternalEntity`) |
+| External DTD (`SYSTEM`, `PUBLIC`) | does not read it, so its attribute defaults are not applied; a reference to an entity that the document does not declare itself is `Error::ExternalSubset` |
+| Parameter entity | does not read it; entity declarations after a reference to it (`%x;`) do not count, unless the document is `standalone="yes"`, and a default or a type of an attribute after it is refused |
+| `<!ATTLIST>` | adds the defaults to the elements, and normalizes the spaces of attributes that are not `CDATA` |
+| `<!ELEMENT>`, `<!NOTATION>`, comments, processing instructions | passes them; it does not validate |
 
 ## Memory
 
