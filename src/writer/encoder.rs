@@ -8,7 +8,8 @@ use owl_structural_model::{
 };
 
 use super::{
-    limits::WriteError, node_id::NodeId, prefixes::WriterPrefixes, verified_iri::VerifiedIri,
+    limits::WriteError, node_id::NodeId, prefixes::WriterPrefixes,
+    xml_character_check::XmlCharacterCheck,
 };
 use crate::document::check_text;
 
@@ -20,7 +21,7 @@ pub(super) struct Encoder<'p> {
     pub(super) reserved: usize,
     pub(super) blank_scope: Option<Iri<String>>,
     pub(super) prefixes: &'p mut WriterPrefixes,
-    pub(super) verified: &'p mut VerifiedIri,
+    pub(super) characters: &'p mut XmlCharacterCheck,
 }
 
 impl Encoder<'_> {
@@ -99,7 +100,7 @@ impl Encoder<'_> {
     pub(super) fn iri(&mut self, iri: &Iri<String>) -> Result<(), WriteError> {
         let value = iri.as_str();
         self.check_size(value.len())?;
-        self.verified.verify(value)?;
+        self.characters.check(value)?;
         self.escaped(value)
     }
 

@@ -169,9 +169,15 @@ impl Terms {
     }
 }
 
-/// Resolve an IRI reference against `base`, without interning.
+/// Resolve an IRI reference against `base`, without interning. An absolute
+/// IRI is kept as it is written, dot segments included: OWL compares IRIs by
+/// their characters, so another spelling would be another entity.
 pub(super) fn resolve(value: &str, base: &Iri<String>) -> Result<Iri<String>, Error> {
-    IriRef::parse(value.trim_matches(xml_space))
+    let reference = value.trim_matches(xml_space);
+    if let Ok(absolute) = Iri::parse(reference) {
+        return Ok(absolute.to_owned());
+    }
+    IriRef::parse(reference)
         .map_err(|_| Error::Syntax("invalid IRI reference"))?
         .resolve_against(base)
         .map_err(|_| Error::Syntax("IRI reference could not be resolved"))

@@ -8,7 +8,7 @@ use tokio::io::{AsyncWrite, AsyncWriteExt};
 use super::encoder::Encoder;
 use super::limits::{WriteError, WriteLimits};
 use super::prefixes::WriterPrefixes;
-use super::verified_iri::VerifiedIri;
+use super::xml_character_check::XmlCharacterCheck;
 use crate::{
     Config, OntologyEvent,
     document::{OWL, Phase},
@@ -35,7 +35,7 @@ pub struct OwlXmlWriter<W> {
     // bounded: one encoded event, capped by `WriteLimits::event_bytes`;
     // kept between events so that encoding reuses its allocation.
     buffer: Vec<u8>,
-    verified: VerifiedIri,
+    characters: XmlCharacterCheck,
 }
 
 impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
@@ -49,7 +49,7 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
             stopped: false,
             blank_scope: None,
             buffer: Vec::new(),
-            verified: VerifiedIri::default(),
+            characters: XmlCharacterCheck::default(),
         }
     }
 
@@ -94,7 +94,7 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
             reserved: 0,
             blank_scope: self.blank_scope.take(),
             prefixes: &mut self.prefixes,
-            verified: &mut self.verified,
+            characters: &mut self.characters,
         };
         output.bytes.clear();
         let encoded = Self::encode(&self.stage, event, &mut output);

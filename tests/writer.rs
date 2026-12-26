@@ -130,23 +130,38 @@ async fn rejects_order_prefix_and_limit_violations_before_output() {
     );
 }
 
+/// RDF and OWL compare IRIs by their characters, so dot segments stay.
 #[tokio::test]
-async fn refuses_iris_that_would_change_during_xml_base_resolution() {
-    let mut writer = OwlXmlWriter::new(Vec::new(), limits(256, 0));
-    let changed = OntologyEvent::Ontology(OntologyId::named(iri("https://example.org/a/../b")));
-    assert!(matches!(
-        writer.write_event(&changed).await,
-        Err(WriteError::IriResolution)
-    ));
-    writer
-        .write_event(&OntologyEvent::Ontology(OntologyId::anonymous()))
-        .await
-        .unwrap();
-    writer.finish().await.unwrap();
-    assert_eq!(
-        writer.into_inner(),
-        b"<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\">\n</Ontology>\n"
-    );
+async fn absolute_iris_come_back_as_written() {
+    for text in [
+        "https://example.org/a/../b",
+        "https://example.org/./b/..?q/../r#f/../g",
+        "https://example.org/../b",
+        "urn:a/../b",
+    ] {
+        let class = || Entity::new(EntityKind::Class, iri(text));
+        let events = [
+            OntologyEvent::Ontology(OntologyId::versioned(iri(text), iri(text))),
+            prefix("dots", "https://example.org/n/../m#"),
+            OntologyEvent::Import(iri(text)),
+            OntologyEvent::Axiom(Box::new(Axiom::declaration(class()))),
+            OntologyEvent::Axiom(Box::new(Axiom::declaration(Entity::new(
+                EntityKind::Class,
+                iri("https://example.org/n/../m#C"),
+            )))),
+        ];
+        let mut writer = OwlXmlWriter::new(Vec::new(), limits(1024, 1));
+        for event in &events {
+            writer.write_event(event).await.unwrap();
+        }
+        writer.finish().await.unwrap();
+        let document = writer.into_inner();
+        let config = Config::new(iri("https://irrelevant.example/"), limit(4096));
+        assert_eq!(
+            read_all(document.as_slice(), &config).await.unwrap(),
+            events
+        );
+    }
 }
 
 #[tokio::test]
