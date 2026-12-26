@@ -27,7 +27,7 @@ impl Encoder<'_> {
                 reserved: self.bytes.len(),
                 blank_scope: self.blank_scope.take(),
                 prefixes: self.prefixes,
-                verified: &mut *self.verified,
+                characters: &mut *self.characters,
             };
             let written = axiom
                 .annotations()

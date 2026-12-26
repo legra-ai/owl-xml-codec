@@ -6,7 +6,7 @@ mod limits;
 mod node_id;
 mod owl_xml_writer;
 mod prefixes;
-mod verified_iri;
+mod xml_character_check;
 
 pub use limits::{WriteError, WriteLimits};
 pub use owl_xml_writer::OwlXmlWriter;

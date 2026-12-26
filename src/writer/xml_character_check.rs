@@ -1,4 +1,4 @@
-//! The check that XML can hold a full IRI.
+//! The check that XML can hold the characters of a full IRI.
 
 use super::limits::WriteError;
 use crate::document::check_text;
@@ -7,14 +7,14 @@ use crate::document::check_text;
 /// passed: a document repeats the same full IRI, such as a literal's
 /// datatype, many times in a row.
 #[derive(Default)]
-pub(super) struct VerifiedIri {
+pub(super) struct XmlCharacterCheck {
     // bounded: one IRI, already checked against the per-event byte budget.
     last: String,
 }
 
-impl VerifiedIri {
+impl XmlCharacterCheck {
     /// Refuse `value` when it holds a character XML 1.0 cannot carry.
-    pub(super) fn verify(&mut self, value: &str) -> Result<(), WriteError> {
+    pub(super) fn check(&mut self, value: &str) -> Result<(), WriteError> {
         if !self.last.is_empty() && self.last == value {
             return Ok(());
         }
