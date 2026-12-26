@@ -166,12 +166,13 @@ impl PrefixTable {
     /// Expand an `abbreviatedIRI` value (`prefix:local`).
     ///
     /// A declared prefix and a valid local name append the local name to the
-    /// parsed namespace. Anything else takes the [`PrefixMap`] path, which
+    /// parsed namespace. The local name can be empty: the OWL/XML schema
+    /// allows `PNAME_NS` besides `PNAME_LN`. Anything else takes the [`PrefixMap`] path, which
     /// reports the precise [`ExpansionError`].
     pub(crate) fn expand(&self, abbreviated: &str) -> Result<Iri<String>, ExpansionError> {
         if let Some((prefix, local)) = abbreviated.split_once(':')
             && let Some(namespace) = self.expansion_namespace(prefix)
-            && LOCAL.validate(local).is_ok()
+            && (local.is_empty() || LOCAL.validate(local).is_ok())
             && let Ok(iri) = namespace.iri.with_suffix(local)
         {
             return Ok(iri);

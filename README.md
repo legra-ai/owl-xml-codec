@@ -26,10 +26,12 @@ document scope with `Config::with_blank_node_scope` before reading anonymous
 individuals. The writer takes the scope of a document's first anonymous individual as
 its own: an NCName label of that scope is written as is unless it has the shape of an
 encoding (`b` followed only by `0-9a-f_`); any other label becomes `b` + hex(label), and
-a label of another scope `b` + hex(scope) + `_` + hex(label). IRIs follow inherited
+a label of another scope `b` + hex(scope) + `_` + hex(label). The reader also takes the
+two forms that the OWL API writes: a `nodeID` that starts with `_:`, which is not part of
+the label, and an abbreviated IRI that is a prefix alone, such as `dc:`. IRIs follow inherited
 `xml:base`, and abbreviated IRIs expand through that document's declarations.
 Prefix names and abbreviated local parts follow the OWL 2 grammar (SPARQL 1.0
-`PN_PREFIX` and a non-empty `PN_LOCAL`, no escapes), implemented by the
+`PN_PREFIX` and `PN_LOCAL`, no escapes), implemented by the
 [`iri-namespace`](https://crates.io/crates/iri-namespace) `PrefixMap` with
 `NameSyntax::OwlXml`. Prefix names are typed `PrefixLabel`s; a repeated or
 invalid declaration fails with a typed `PrefixDeclarationError`.

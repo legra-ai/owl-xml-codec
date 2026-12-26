@@ -131,11 +131,14 @@ fn scoped_blank(
         "anonymous individual requires caller scope",
     ))?;
     let label = attrs.required(AttributeName::NodeId)?;
-    if !NcName::is_valid(&label) {
+    // The OWL API writes the label of a blank node, `_:x`, where the schema
+    // has an `NCName`.
+    let label = label.strip_prefix("_:").unwrap_or(&label);
+    if !NcName::is_valid(label) {
         return Err(Error::Syntax("nodeID must be an XML NCName"));
     }
     terms.text.charge(scope.as_str().len() + label.len())?;
-    BlankNodeId::try_new(scope.clone(), label.into_owned())
+    BlankNodeId::try_new(scope.clone(), label.to_owned())
         .map_err(|_| Error::Syntax("invalid anonymous nodeID"))
 }
 
