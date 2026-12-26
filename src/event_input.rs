@@ -25,6 +25,9 @@ pub(crate) struct EventInput<R> {
     end: usize,
     /// The document position of the block's first byte.
     front: DocumentPosition,
+    /// The place of the last comment or processing instruction in the block,
+    /// or `front`, from which the next one is counted.
+    counted: (usize, DocumentPosition),
     /// The index of the block at which the current event starts, or
     /// [`Self::EARLIER`].
     event: usize,
@@ -61,6 +64,7 @@ impl<R> EventInput<R> {
             start: 0,
             end: 0,
             front: DocumentPosition::START,
+            counted: (0, DocumentPosition::START),
             event: 0,
             earlier: DocumentPosition::START,
             unread: limit,
@@ -100,6 +104,19 @@ impl<R> EventInput<R> {
         }
     }
 
+    /// Where the current event starts, for comments and processing
+    /// instructions in the order of the document: the bytes before them are
+    /// counted once for all of them.
+    pub(crate) fn skipped_position(&mut self) -> DocumentPosition {
+        if self.event == Self::EARLIER {
+            return self.earlier;
+        }
+        let (from, position) = self.counted;
+        let position = position.after(&self.block[from..self.event]);
+        self.counted = (self.event, position);
+        position
+    }
+
     /// Empty the block, whose bytes are all consumed.
     fn leave_block(&mut self) {
         let mut position = self.front;
@@ -111,6 +128,7 @@ impl<R> EventInput<R> {
             self.event = Self::EARLIER;
         }
         self.front = position.after(&self.block[counted..self.end]);
+        self.counted = (0, self.front);
         self.start = 0;
         self.end = 0;
     }

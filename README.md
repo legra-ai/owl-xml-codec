@@ -110,6 +110,7 @@ keeps more.
 | Members of a property chain | `with_property_chain_limit`, 262,144 by default | `PropertyChainLimit` |
 | Individuals in one list | `with_individual_operand_limit`, 262,144 by default | `IndividualOperandLimit` |
 | Text of one axiom: IRIs, literals, anonymous individuals | `with_axiom_text_limit`, 64 MiB by default | `AxiomTextLimit` |
+| Comments that are kept | `OwlXmlReader::with_comments` | `CommentLimit` |
 | Such text of the whole document | 256 times the bytes read so far, and never less than 16 MiB | `ExpansionLimit` |
 
 The defaults take the axioms of large ontologies. A server that reads many
@@ -136,6 +137,59 @@ XML 1.0 says:
 | Parameter entity | does not read it; entity declarations after a reference to it (`%x;`) do not count, unless the document is `standalone="yes"`, and a default or a type of an attribute after it is refused |
 | `<!ATTLIST>` | adds the defaults to the elements, and normalizes the spaces of attributes that are not `CDATA` |
 | `<!ELEMENT>`, `<!NOTATION>`, comments, processing instructions | passes them; it does not validate |
+
+## Comments
+
+Comments and processing instructions are not part of an ontology.
+`OwlXmlReader::comments` and `OwlXmlReader::instructions` tell how many the
+reader has passed and where the first one is, so that a program can warn before
+it writes a document without them.
+
+`OwlXmlReader::with_comments` keeps the comments, and `take_comments` hands over
+each one with its `CommentPlace`: at the top of the document, above an event,
+within it, beside it at the end of its line, or below the ontology. Events have
+numbers, so a comment can go along when a program changes the order of the
+axioms. `Comment::is_detached` tells whether an empty line follows. An event is
+still returned as soon as its bytes have arrived, so a comment beside it comes
+with the next event.
+
+```rust
+use std::num::NonZeroUsize;
+
+use iri_rfc3987::Iri;
+use owl_xml_codec::{CommentPlace, Config, Error, EventNumber, OwlXmlReader};
+
+async fn comments() -> Result<(), Error> {
+    let document = r#"<Ontology xmlns="http://www.w3.org/2002/07/owl#">
+    <!-- People. -->
+    <Declaration><Class IRI="urn:Person"/></Declaration> <!-- new -->
+</Ontology>"#;
+    let size = |bytes| NonZeroUsize::new(bytes).expect("not zero");
+    let base = Iri::parse_owned("urn:document".to_owned()).expect("an IRI");
+    let config = Config::new(base, size(1 << 20));
+    let mut reader =
+        OwlXmlReader::new(document.as_bytes(), config).with_comments(size(1 << 20));
+    let mut places = Vec::new();
+    loop {
+        let event = reader.next_event().await?;
+        for (place, comment) in reader.take_comments() {
+            places.push((place, comment.text().to_owned()));
+        }
+        if event.is_none() {
+            break;
+        }
+    }
+    let person = EventNumber::new(1);
+    assert_eq!(
+        places,
+        [
+            (CommentPlace::Above(person), " People. ".to_owned()),
+            (CommentPlace::Beside(person), " new ".to_owned()),
+        ]
+    );
+    Ok(())
+}
+```
 
 ## Memory
 

@@ -8,8 +8,10 @@ use owl_structural_model::{Annotation, Axiom, OntologyId};
 
 mod budget;
 mod buffers;
+mod commented;
 mod document;
 mod event_input;
+mod indent;
 mod local_entities;
 mod next_event;
 mod prefix_table;
@@ -19,6 +21,7 @@ mod writer;
 
 pub use buffers::ReaderBuffers;
 pub use memory_budget::reader::{MemoryBudget, MemoryBudgetError};
+pub use owl_structural_model::{Comment, CommentPlace, EventNumber, Occurrences};
 pub use prefix_table::PrefixDeclarationError;
 pub use rdf_structural_model::DocumentPosition;
 pub use reader::OwlXmlReader;
@@ -223,6 +226,9 @@ pub enum Error {
     EntityDepthLimit { limit: usize },
     #[error("expanded XML entity text exceeds the {limit}-byte budget")]
     EntityExpansionLimit { limit: usize },
+    /// More than [`OwlXmlReader::with_comments`] allows.
+    #[error("OWL/XML comments that are held exceed {limit} bytes")]
+    CommentLimit { limit: usize },
     #[error("the configured blank-node scope exceeds the {limit}-byte event budget")]
     BlankNodeScopeLimit { limit: usize },
     #[error("invalid OWL/XML: {0}")]
