@@ -7,11 +7,11 @@ use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use super::encoder::Encoder;
 use super::limits::{WriteError, WriteLimits};
+use super::prefixes::WriterPrefixes;
 use super::verified_iri::VerifiedIri;
 use crate::{
     Config, OntologyEvent,
     document::{OWL, Phase},
-    prefix_table::PrefixTable,
 };
 
 enum Stage {
@@ -29,7 +29,7 @@ pub struct OwlXmlWriter<W> {
     limits: WriteLimits,
     max_depth: usize,
     stage: Stage,
-    prefixes: PrefixTable,
+    prefixes: WriterPrefixes,
     stopped: bool,
     blank_scope: Option<Iri<String>>,
     // bounded: one encoded event, capped by `WriteLimits::event_bytes`;
@@ -45,7 +45,7 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
             limits,
             max_depth: Config::DEFAULT_DEPTH,
             stage: Stage::Header,
-            prefixes: PrefixTable::new(limits.prefixes),
+            prefixes: WriterPrefixes::new(limits.prefixes),
             stopped: false,
             blank_scope: None,
             buffer: Vec::new(),
@@ -93,7 +93,7 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
             max_depth: self.max_depth,
             reserved: 0,
             blank_scope: self.blank_scope.take(),
-            prefixes: &self.prefixes,
+            prefixes: &mut self.prefixes,
             verified: &mut self.verified,
         };
         output.bytes.clear();
@@ -168,7 +168,7 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
             return Err(WriteError::EventLimit { limit });
         }
         self.deliver(CLOSE, true).await?;
-        self.prefixes = PrefixTable::new(self.limits.prefixes);
+        self.prefixes = WriterPrefixes::new(self.limits.prefixes);
         self.stage = Stage::Closed;
         Ok(())
     }
