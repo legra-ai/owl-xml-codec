@@ -86,8 +86,8 @@ qualification remains open.
 OWL namespace, escapes XML values, and writes absolute IRIs. An entity or
 annotation IRI under a declared prefix is written as `abbreviatedIRI` or
 `<AbbreviatedIRI>`; one without a valid prefixed name falls back to `IRI` or
-`<IRI>`. It refuses IRIs
-whose identity would change on XML Base resolution. It preserves source order and repeated class list operands. It bounds each encoded
+`<IRI>`. An absolute IRI is written and read as it is, also when it has dot
+segments. The writer preserves source order and repeated class list operands. It bounds each encoded
 event and the prefix declarations retained for abbreviation. Each write
 awaits the Tokio sink, and `finish` closes the document and flushes the sink.
 Invalid events fail before writing. Sink failures and cancelled writes stop

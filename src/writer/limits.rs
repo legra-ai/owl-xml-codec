@@ -25,6 +25,8 @@ pub enum WriteError {
     EventLimit { limit: usize },
     #[error(transparent)]
     Prefix(#[from] PrefixDeclarationError),
+    /// The writer no longer returns this: the reader keeps an absolute IRI as
+    /// it is written, so every IRI can be written.
     #[error("OWL/XML base resolution would change the absolute IRI")]
     IriResolution,
     #[error("writer stopped after an unsuccessful or interrupted sink operation")]
