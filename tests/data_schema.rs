@@ -203,7 +203,7 @@ async fn recursive_ranges_respect_reader_and_writer_depth_limits() {
     assert!(matches!(
         writer.write_event(&axiom).await,
         Err(owl_xml_codec::WriteError::Unsupported(
-            "nesting depth exceeds 64"
+            "nesting depth limit"
         ))
     ));
     assert!(

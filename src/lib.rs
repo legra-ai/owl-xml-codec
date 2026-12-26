@@ -33,6 +33,7 @@ pub struct Config {
     pub(crate) max_prefixes: usize,
     pub(crate) max_class_operands: usize,
     pub(crate) max_property_chain: usize,
+    pub(crate) max_individuals: usize,
     pub(crate) max_depth: usize,
     pub(crate) max_axiom_nodes: usize,
     pub(crate) max_axiom_text: usize,
@@ -54,24 +55,35 @@ impl Config {
     /// of repeated IRIs, which grow only as a document uses distinct IRIs.
     pub const DEFAULT_MEMORY_BUDGET: MemoryBudget = budget::MemoryPlan::DEFAULT;
 
-    /// The default state budgets allow 64 KiB per XML event and 64 prefixes.
+    /// The operands, members and nodes that are allowed by default. Each
+    /// takes about 256 bytes at most besides its text, so that the structure
+    /// of an axiom takes no more than its text may.
+    const DEFAULT_COUNT: usize = 1 << 18;
+
+    /// Default nesting of open elements, and of what the writer accepts.
+    pub(crate) const DEFAULT_DEPTH: usize = 64;
+
+    /// The default state budgets allow 1 MiB per XML event and 1024 prefixes.
     pub const fn new(base: Iri<String>, max_bytes: NonZeroUsize) -> Self {
         Self {
             base,
             max_bytes: max_bytes.get(),
-            max_event_bytes: 64 * 1024,
-            max_prefixes: 64,
-            max_class_operands: 1024,
-            max_property_chain: 1024,
-            max_depth: 64,
-            max_axiom_nodes: 4096,
-            max_axiom_text: 4 * 1024 * 1024,
+            max_event_bytes: 1024 * 1024,
+            max_prefixes: 1024,
+            max_class_operands: Self::DEFAULT_COUNT,
+            max_property_chain: Self::DEFAULT_COUNT,
+            max_individuals: Self::DEFAULT_COUNT,
+            max_depth: Self::DEFAULT_DEPTH,
+            max_axiom_nodes: Self::DEFAULT_COUNT,
+            max_axiom_text: 64 * 1024 * 1024,
             blank_node_scope: None,
             memory: budget::MemoryPlan::DEFAULT_PLAN,
         }
     }
 
     /// Set the event byte budget and maximum number of active prefix declarations.
+    /// As many XML namespace declarations can be in scope, and never fewer
+    /// than 128.
     pub const fn with_state_limits(
         mut self,
         max_event_bytes: NonZeroUsize,
@@ -99,20 +111,24 @@ impl Config {
         Ok(self)
     }
 
-    /// Bound nesting and total structural nodes in one axiom (defaults: 64 and 4096).
+    /// Bound nesting and total structural nodes in one axiom (defaults: 64 and 262,144).
     /// A depth above [`Config::MAX_DEPTH`] is lowered to it.
     pub const fn with_structure_limits(mut self, depth: NonZeroUsize, nodes: NonZeroUsize) -> Self {
-        self.max_depth = if depth.get() < Self::MAX_DEPTH {
-            depth.get()
-        } else {
-            Self::MAX_DEPTH
-        };
+        self.max_depth = Self::depth(depth);
         self.max_axiom_nodes = nodes.get();
         self
     }
 
+    pub(crate) const fn depth(depth: NonZeroUsize) -> usize {
+        if depth.get() < Self::MAX_DEPTH {
+            depth.get()
+        } else {
+            Self::MAX_DEPTH
+        }
+    }
+
     /// Bound the bytes of all IRIs, literals and anonymous individuals in
-    /// one axiom (default: 4 MiB). A short name can stand for a long
+    /// one axiom (default: 64 MiB). A short name can stand for a long
     /// namespace, base or entity, so the axiom can hold far more text than
     /// the document has.
     pub const fn with_axiom_text_limit(mut self, bytes: NonZeroUsize) -> Self {
@@ -128,16 +144,23 @@ impl Config {
     }
 
     /// Set the maximum operands per n-ary class axiom list. The default
-    /// is 1024, and the distinguished DisjointUnion class is separate.
+    /// is 262,144, and the distinguished DisjointUnion class is separate.
     pub const fn with_class_operand_limit(mut self, limit: NonZeroUsize) -> Self {
         self.max_class_operands = limit.get();
         self
     }
 
     /// Set the maximum number of members in one object property chain.
-    /// The default is 1024.
+    /// The default is 262,144.
     pub const fn with_property_chain_limit(mut self, limit: NonZeroUsize) -> Self {
         self.max_property_chain = limit.get();
+        self
+    }
+
+    /// Set the maximum number of individuals in one `SameIndividual` or
+    /// `DifferentIndividuals` axiom. The default is 262,144.
+    pub const fn with_individual_operand_limit(mut self, limit: NonZeroUsize) -> Self {
+        self.max_individuals = limit.get();
         self
     }
 }

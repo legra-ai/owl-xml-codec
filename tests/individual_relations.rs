@@ -70,7 +70,8 @@ async fn rejects_under_arity_and_excess_operands() {
         let config = Config::new(
             Iri::parse_owned("urn:base".to_owned()).unwrap(),
             NonZeroUsize::new(65536).unwrap(),
-        );
+        )
+        .with_individual_operand_limit(NonZeroUsize::new(1024).unwrap());
         let result = read_all(input.as_bytes(), &config).await;
         if limited {
             assert!(matches!(

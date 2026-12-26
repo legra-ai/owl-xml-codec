@@ -16,7 +16,7 @@ expressions, followed by named or inverse object properties and named data
 properties in OWL/XML order. At least one property is required, and the
 existing axiom-node limit bounds the complete key. `SubObjectPropertyOf` also accepts ordered
 `ObjectPropertyChain` operands with named or inverse members. Reading a chain
-defaults to at most 1024 members, configurable with
+has a limit on its members, configurable with
 `with_property_chain_limit`. The two object property domain and range
 axioms accept a named or inverse property and a named class.
 Class, object-property, and data-property assertions accept named and scoped
@@ -102,18 +102,21 @@ keeps more.
 | What the document can grow | Limit | Error |
 | --- | --- | --- |
 | The document | `Config::new` | `InputLimit` |
-| One XML event: a tag, text, comment, DOCTYPE | `with_state_limits`, 64 KiB by default | `EventLimit` |
+| One XML event: a tag, text, comment, DOCTYPE | `with_state_limits`, 1 MiB by default | `EventLimit` |
 | The text of one element, over all its events | the event limit | `TextLimit` |
 | An `xml:base`, resolved against the outer ones | the event limit | `BaseLimit` |
-| Prefix declarations | `with_state_limits`, 64 by default | `PrefixDeclarationError::Limit` |
-| Namespace declarations in scope | 128 | `Xml` |
+| Prefix declarations | `with_state_limits`, 1024 by default | `PrefixDeclarationError::Limit` |
+| Namespace declarations in scope | as many as prefix declarations, and never less than 128 | `Xml` |
 | Open elements | `with_structure_limits`, 64 by default and at most `Config::MAX_DEPTH`, 256 | `DepthLimit` |
-| Structural nodes of one axiom | `with_structure_limits`, 4096 by default | `AxiomNodeLimit` |
-| Classes in one list | `with_class_operand_limit`, 1024 by default | `ClassOperandLimit` |
-| Members of a property chain | `with_property_chain_limit`, 1024 by default | `PropertyChainLimit` |
-| Individuals in one list | 1024 | `IndividualOperandLimit` |
-| Text of one axiom: IRIs, literals, anonymous individuals | `with_axiom_text_limit`, 4 MiB by default | `AxiomTextLimit` |
+| Structural nodes of one axiom | `with_structure_limits`, 262,144 by default | `AxiomNodeLimit` |
+| Classes in one list | `with_class_operand_limit`, 262,144 by default | `ClassOperandLimit` |
+| Members of a property chain | `with_property_chain_limit`, 262,144 by default | `PropertyChainLimit` |
+| Individuals in one list | `with_individual_operand_limit`, 262,144 by default | `IndividualOperandLimit` |
+| Text of one axiom: IRIs, literals, anonymous individuals | `with_axiom_text_limit`, 64 MiB by default | `AxiomTextLimit` |
 | Such text of the whole document | 256 times the bytes read so far, and never less than 16 MiB | `ExpansionLimit` |
+
+The defaults take the axioms of large ontologies. A server that reads many
+documents of unknown senders at once should set lower ones.
 
 The last two stop documents in which a few bytes stand for many: a short
 name for a long namespace or base, or a reference for a long entity. An
@@ -257,7 +260,7 @@ See the [OWL ecosystem map](https://github.com/legra-ai/owl-structural-model/blo
 
 The codec reads and writes SameIndividual and DifferentIndividuals with
 named individuals, preserving source order and repeated occurrences.
-The reader accepts up to 1024 individuals per axiom.
+`Config::with_individual_operand_limit` bounds the individuals per axiom.
 
 DataPropertyAssertion and NegativeDataPropertyAssertion support named properties and named individuals. Literals share the OWL/XML annotation literal codec.
 

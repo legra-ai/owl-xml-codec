@@ -1,5 +1,7 @@
 //! The streaming OWL/XML writer and its document stage.
 
+use std::num::NonZeroUsize;
+
 use iri_rfc3987::Iri;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
@@ -7,7 +9,7 @@ use super::encoder::Encoder;
 use super::limits::{WriteError, WriteLimits};
 use super::verified_iri::VerifiedIri;
 use crate::{
-    OntologyEvent,
+    Config, OntologyEvent,
     document::{OWL, Phase},
     prefix_table::PrefixTable,
 };
@@ -25,6 +27,7 @@ enum Stage {
 pub struct OwlXmlWriter<W> {
     sink: W,
     limits: WriteLimits,
+    max_depth: usize,
     stage: Stage,
     prefixes: PrefixTable,
     stopped: bool,
@@ -40,6 +43,7 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
         Self {
             sink,
             limits,
+            max_depth: Config::DEFAULT_DEPTH,
             stage: Stage::Header,
             prefixes: PrefixTable::new(limits.prefixes),
             stopped: false,
@@ -47,6 +51,19 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
             buffer: Vec::new(),
             verified: VerifiedIri::default(),
         }
+    }
+
+    /// Set how deep the class expressions, data ranges and annotations of an
+    /// event may nest, each counted by itself (default: 64). A depth above
+    /// [`Config::MAX_DEPTH`] is lowered to it.
+    ///
+    /// The reader counts all open elements, with those of the axiom and the
+    /// ontology: give it a few levels more with
+    /// [`Config::with_structure_limits`].
+    #[must_use]
+    pub const fn with_depth_limit(mut self, depth: NonZeroUsize) -> Self {
+        self.max_depth = Config::depth(depth);
+        self
     }
 
     /// Validate and write one event, awaiting the sink before returning.
@@ -73,6 +90,7 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
         let mut output = Encoder {
             bytes: std::mem::take(&mut self.buffer),
             limit: self.limits.event_bytes.get(),
+            max_depth: self.max_depth,
             reserved: 0,
             blank_scope: self.blank_scope.take(),
             prefixes: &self.prefixes,

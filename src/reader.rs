@@ -1,7 +1,8 @@
 //! The pull reader: one XML event read per pull until an ontology event completes.
 
+use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
-use quick_xml::{Reader, name::NamespaceResolver};
+use quick_xml::name::{DEFAULT_MAX_NAMESPACE_BINDINGS, NamespaceResolver};
 use rdf_structural_model::DocumentPosition;
 use tokio::io::AsyncRead;
 
@@ -73,11 +74,14 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
             buffers.block,
         ));
         source.config_mut().check_comments = true;
+        let mut namespaces = NamespaceResolver::default();
+        namespaces
+            .set_max_namespace_bindings(config.max_prefixes.max(DEFAULT_MAX_NAMESPACE_BINDINGS));
         Self {
             source,
             buffer: buffers.event,
             machine: Machine::new(config, buffers.machine),
-            namespaces: NamespaceResolver::default(),
+            namespaces,
             entities: None,
             root_started: false,
             state: State::Fresh,

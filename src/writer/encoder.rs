@@ -13,6 +13,7 @@ pub(super) struct Encoder<'p> {
     // bounded: one encoded event, capped by `WriteLimits::event_bytes`.
     pub(super) bytes: Vec<u8>,
     pub(super) limit: usize,
+    pub(super) max_depth: usize,
     pub(super) reserved: usize,
     pub(super) blank_scope: Option<Iri<String>>,
     pub(super) prefixes: &'p PrefixTable,
@@ -113,8 +114,8 @@ impl Encoder<'_> {
         annotation: &Annotation,
         depth: usize,
     ) -> Result<(), WriteError> {
-        if depth > 64 {
-            return Err(WriteError::Unsupported("annotation depth exceeds 64"));
+        if depth > self.max_depth {
+            return Err(WriteError::Unsupported("annotation depth limit"));
         }
         self.append("<Annotation>")?;
         for nested in annotation.annotations().as_slice() {

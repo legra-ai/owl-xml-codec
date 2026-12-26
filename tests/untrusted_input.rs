@@ -23,6 +23,8 @@ fn config() -> Config {
         size(1 << 26),
     )
     .with_blank_node_scope(Iri::parse_owned("urn:scope".to_owned()).unwrap())
+    .with_state_limits(size(1 << 16), size(64))
+    .with_axiom_text_limit(size(4 << 20))
 }
 
 /// The number of events, the failure and its place.

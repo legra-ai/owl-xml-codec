@@ -36,8 +36,9 @@ impl Kind {
                 Kind::Entity(Entity::new(kind, iri))
             }
             Kind::IndividualRelation { members, .. } => {
-                if members.len() == 1024 {
-                    return Err(Error::IndividualOperandLimit { limit: 1024 });
+                let limit = config.max_individuals;
+                if members.len() == limit {
+                    return Err(Error::IndividualOperandLimit { limit });
                 }
                 individual_frame(local, attrs, base, terms, config.blank_node_scope.as_ref())?
             }

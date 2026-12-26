@@ -23,6 +23,7 @@ impl Encoder<'_> {
             let mut annotation = Encoder {
                 bytes: Vec::new(),
                 limit: self.limit,
+                max_depth: self.max_depth,
                 reserved: self.bytes.len(),
                 blank_scope: self.blank_scope.take(),
                 prefixes: self.prefixes,
@@ -60,30 +61,44 @@ impl Encoder<'_> {
         self.append(">\n")
     }
 
+    /// Encode a range and those in it. Only this recurses, and it leaves the
+    /// rest to others, so that a level takes little stack.
     pub(super) fn data_range(&mut self, range: &DataRange, depth: usize) -> Result<(), WriteError> {
-        if depth > 64 {
-            return Err(WriteError::Unsupported("nesting depth exceeds 64"));
+        if depth > self.max_depth {
+            return Err(WriteError::Unsupported("nesting depth limit"));
         }
+        if let DataRange::Datatype(iri) | DataRange::NaryDatatype { datatype: iri, .. } = range {
+            return self.entity(EntityKind::Datatype, iri);
+        }
+        self.open_range(range)?;
         let operands = match range {
-            DataRange::Datatype(iri) | DataRange::NaryDatatype { datatype: iri, .. } => {
-                return self.entity(EntityKind::Datatype, iri);
-            }
             DataRange::DataIntersectionOf(operands) | DataRange::DataUnionOf(operands) => {
                 operands.as_slice()
             }
             DataRange::DataComplementOf(operand) => std::slice::from_ref(operand.as_ref()),
+            _ => &[],
+        };
+        for operand in operands {
+            self.data_range(operand, depth + 1)?;
+        }
+        self.close(range.kind().functional_syntax_production())
+    }
+
+    /// The start tag of a range, and what in it does not nest.
+    fn open_range(&mut self, range: &DataRange) -> Result<(), WriteError> {
+        self.append("<")?;
+        self.append(range.kind().functional_syntax_production())?;
+        self.append(">")?;
+        match range {
             DataRange::DataOneOf(literals) => {
-                self.append("<DataOneOf>")?;
                 for literal in literals.as_slice() {
                     self.literal(literal)?;
                 }
-                return self.append("</DataOneOf>");
             }
             DataRange::DatatypeRestriction {
                 datatype,
                 restrictions,
             } => {
-                self.append("<DatatypeRestriction>")?;
                 self.entity(EntityKind::Datatype, datatype)?;
                 for restriction in restrictions.as_slice() {
                     self.append("<FacetRestriction")?;
@@ -92,19 +107,10 @@ impl Encoder<'_> {
                     self.literal(restriction.value())?;
                     self.append("</FacetRestriction>")?;
                 }
-                return self.append("</DatatypeRestriction>");
             }
-        };
-        let tag = range.kind().functional_syntax_production();
-        self.append("<")?;
-        self.append(tag)?;
-        self.append(">")?;
-        for operand in operands {
-            self.data_range(operand, depth + 1)?;
+            _ => {}
         }
-        self.append("</")?;
-        self.append(tag)?;
-        self.append(">")
+        Ok(())
     }
 
     fn data_schema_axiom(
