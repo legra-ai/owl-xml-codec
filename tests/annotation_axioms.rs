@@ -5,8 +5,8 @@ use std::num::NonZeroUsize;
 
 use iri_rfc3987::Iri;
 use owl_structural_model::{
-    Annotation, AnnotationSubject, AnnotationValue, Axiom, AxiomAnnotations, BlankNodeId,
-    OwlLiteral,
+    Annotation, AnnotationSubject, AnnotationValue, Axiom, AxiomAnnotations, BlankNodeId, Entity,
+    OntologyId, OwlLiteral,
 };
 use owl_xml_codec::{Config, Error, OntologyEvent, OwlXmlWriter, WriteLimits};
 
@@ -95,4 +95,24 @@ async fn invalid_annotation_axioms_do_not_emit_partial_events() {
         assert!(matches!(result, Err(Error::Syntax(_))), "{axiom}");
         assert!(matches!(events.as_slice(), [OntologyEvent::Ontology(_)]));
     }
+}
+
+/// A reference without a path takes the path of the base as it is written
+/// (RFC 3986 section 5.2.2).
+#[tokio::test]
+async fn a_base_keeps_its_dot_segments() {
+    let events = decode(
+        br##"<Ontology xmlns="http://www.w3.org/2002/07/owl#" ontologyIRI="" xml:base="https://example.org/a/../b"><Declaration><Class IRI="#C"/></Declaration></Ontology>"##,
+    )
+    .await;
+    assert_eq!(
+        events[0],
+        OntologyEvent::Ontology(OntologyId::named(iri("https://example.org/a/../b")))
+    );
+    assert_eq!(
+        events[1],
+        OntologyEvent::Axiom(Box::new(Axiom::declaration(Entity::class(iri(
+            "https://example.org/a/../b#C"
+        )))))
+    );
 }
