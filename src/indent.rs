@@ -7,11 +7,12 @@ pub(crate) struct Indent {
 }
 
 impl Indent {
-    /// Text comes between two tags or comments.
-    pub(crate) fn pass(&mut self, text: &str) {
-        if let Some(last) = text.rfind(['\n', '\r']) {
-            let line = &text[last + 1..];
-            self.width = line.len() - line.trim_start_matches([' ', '\t']).len();
+    /// White space comes before a tag or a comment.
+    pub(crate) fn pass(&mut self, space: &[u8]) {
+        let mut line = space.rsplit(|byte| matches!(byte, b'\n' | b'\r'));
+        // Without a line break, this is not the start of a line.
+        if let (Some(last), Some(_)) = (line.next(), line.next()) {
+            self.width = last.len();
         }
     }
 

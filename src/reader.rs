@@ -169,14 +169,8 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
         loop {
             self.read_event().await?;
             if let Some(event) = self.machine.output.take() {
-                let role = match event {
-                    OntologyEvent::Prefix { .. } => EventRole::Prefix,
-                    _ => EventRole::Content,
-                };
-                self.comments.event(role, false);
-                if self.machine.closed() {
-                    // The tag of an empty root is also its end.
-                    self.comments.token();
+                if self.comments.is_capturing() {
+                    self.end_event(&event);
                 }
                 return Ok(Some(event));
             }
@@ -220,18 +214,33 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
         Ok(completed)
     }
 
+    /// Give the comments of `event`, which was just read, their place.
+    fn end_event(&mut self, event: &OntologyEvent) {
+        let role = match event {
+            OntologyEvent::Prefix { .. } => EventRole::Prefix,
+            _ => EventRole::Content,
+        };
+        self.comments.event(role, false);
+        if self.machine.closed() {
+            // The tag of an empty root is also its end.
+            self.comments.token();
+        }
+    }
+
     /// Tell `comments` what stands around them: the tags and texts of the
     /// ontology, and the white space between them.
     fn track(comments: &mut CommentTrack, indent: &mut Indent, event: &Event<'_>) {
         match event {
             Event::Text(text) => {
                 let text: &str = text.as_ref();
-                indent.pass(text);
-                let content = text.trim_end_matches([' ', '\t', '\r', '\n']);
-                if !content.is_empty() {
+                let is_space = |byte: u8| matches!(byte, b' ' | b'\t' | b'\r' | b'\n');
+                let content = text.bytes().rposition(|byte| !is_space(byte));
+                let space = &text.as_bytes()[content.map_or(0, |last| last + 1)..];
+                if content.is_some() {
                     comments.token();
                 }
-                comments.space(&text.as_bytes()[content.len()..]);
+                comments.space(space);
+                indent.pass(space);
             }
             Event::Start(_)
             | Event::Empty(_)
@@ -320,12 +329,16 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
             }
             Event::Comment(value) => {
                 check_text(value.as_ref())?;
-                let position = self.source.get_mut().skipped_position();
                 if self.comments.is_capturing() {
+                    let position = self.source.get_mut().skipped_position();
                     let text = self.indent.outdent(value.as_ref());
                     self.comments.comment(&text, position);
                 } else {
-                    self.comments.comment(value.as_ref(), position);
+                    // Only the first position counts, and it takes time to find.
+                    let first = self.comments.seen().first();
+                    let position =
+                        first.unwrap_or_else(|| self.source.get_mut().skipped_position());
+                    self.comments.comment("", position);
                 }
                 if let Some(limit) = self.comments.exceeded() {
                     let limit = limit.get();
