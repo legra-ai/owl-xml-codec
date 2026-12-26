@@ -1,13 +1,16 @@
 //! Per-event encoder: escaping, IRIs, annotations, individuals and literals.
 
+use iri_namespace::IriPlace;
 use iri_rfc3987::Iri;
 use owl_structural_model::{
     Annotation, AnnotationValue, BlankNodeId, ClassExpression, EntityKind, Individual,
     ObjectPropertyExpression,
 };
 
-use super::{limits::WriteError, node_id::NodeId, verified_iri::VerifiedIri};
-use crate::{document::check_text, prefix_table::PrefixTable};
+use super::{
+    limits::WriteError, node_id::NodeId, prefixes::WriterPrefixes, verified_iri::VerifiedIri,
+};
+use crate::document::check_text;
 
 pub(super) struct Encoder<'p> {
     // bounded: one encoded event, capped by `WriteLimits::event_bytes`.
@@ -16,7 +19,7 @@ pub(super) struct Encoder<'p> {
     pub(super) max_depth: usize,
     pub(super) reserved: usize,
     pub(super) blank_scope: Option<Iri<String>>,
-    pub(super) prefixes: &'p PrefixTable,
+    pub(super) prefixes: &'p mut WriterPrefixes,
     pub(super) verified: &'p mut VerifiedIri,
 }
 
@@ -52,11 +55,25 @@ impl Encoder<'_> {
         self.append(rest)
     }
 
-    /// Append `prefix:local`, escaped.
-    fn prefixed_name(&mut self, prefix: &str, local: &str) -> Result<(), WriteError> {
-        self.escaped(prefix)?;
-        self.append(":")?;
-        self.escaped(local)
+    /// Append `open`, the prefixed name of `iri` and `close`, or nothing when
+    /// `iri` has no prefixed name.
+    fn abbreviated(
+        &mut self,
+        [open, close]: [&str; 2],
+        iri: &Iri<String>,
+        place: IriPlace,
+    ) -> Result<bool, WriteError> {
+        let start = self.bytes.len();
+        self.bytes.extend_from_slice(open.as_bytes());
+        if !self.prefixes.append_name(iri, place, &mut self.bytes) {
+            self.bytes.truncate(start);
+            return Ok(false);
+        }
+        if self.bytes.len() > self.limit - self.reserved {
+            return Err(WriteError::EventLimit { limit: self.limit });
+        }
+        self.append(close)?;
+        Ok(true)
     }
 
     pub(super) fn attribute(&mut self, name: &str, value: &str) -> Result<(), WriteError> {
@@ -96,13 +113,15 @@ impl Encoder<'_> {
             EntityKind::AnnotationProperty => "AnnotationProperty",
             EntityKind::NamedIndividual => "NamedIndividual",
         })?;
-        match self.prefixes.abbreviate(iri) {
-            Some((prefix, local)) => {
-                self.append(" abbreviatedIRI=\"")?;
-                self.prefixed_name(prefix, local)?;
-                self.append("\"")?;
-            }
-            None => self.iri_attribute("IRI", iri)?,
+        let place = match kind {
+            EntityKind::Datatype => IriPlace::Datatype,
+            EntityKind::ObjectProperty
+            | EntityKind::DataProperty
+            | EntityKind::AnnotationProperty => IriPlace::Predicate,
+            EntityKind::Class | EntityKind::NamedIndividual => IriPlace::Object,
+        };
+        if !self.abbreviated([" abbreviatedIRI=\"", "\""], iri, place)? {
+            self.iri_attribute("IRI", iri)?;
         }
         self.append("/>")
     }
@@ -135,10 +154,9 @@ impl Encoder<'_> {
     }
 
     pub(super) fn annotation_iri(&mut self, value: &Iri<String>) -> Result<(), WriteError> {
-        if let Some((prefix, local)) = self.prefixes.abbreviate(value) {
-            self.append("<AbbreviatedIRI>")?;
-            self.prefixed_name(prefix, local)?;
-            return self.append("</AbbreviatedIRI>");
+        let tags = ["<AbbreviatedIRI>", "</AbbreviatedIRI>"];
+        if self.abbreviated(tags, value, IriPlace::Object)? {
+            return Ok(());
         }
         self.append("<IRI>")?;
         self.iri(value)?;

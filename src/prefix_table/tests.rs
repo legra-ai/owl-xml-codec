@@ -31,8 +31,6 @@ fn many_prefixes_are_searched_in_the_order_of_their_labels() {
     for number in 0..PREFIXES {
         let expanded = table.expand(&format!("{}:x", label(number))).unwrap();
         assert_eq!(expanded.as_str(), format!("http://example.org/{number}#x"));
-        let abbreviated = table.abbreviate(&expanded).unwrap();
-        assert_eq!(abbreviated, (label(number).as_str(), "x"));
     }
     assert!(table.expand("q:x").is_err());
 }

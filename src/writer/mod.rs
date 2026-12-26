@@ -5,6 +5,7 @@ mod encoder;
 mod limits;
 mod node_id;
 mod owl_xml_writer;
+mod prefixes;
 mod verified_iri;
 
 pub use limits::{WriteError, WriteLimits};
