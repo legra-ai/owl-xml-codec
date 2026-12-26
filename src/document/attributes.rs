@@ -133,14 +133,13 @@ impl<'a> Attributes<'a> {
         for attr in attributes {
             let attr = attr.map_err(|_| Error::Syntax("invalid XML attribute"))?;
             let value = if let Some(entities) = entities {
-                expanded = expanded.saturating_add(entities.attribute_bytes(attr.value.as_bytes()));
+                expanded = expanded
+                    .saturating_add(attr.value.len())
+                    .saturating_add(entities.added_bytes(attr.value.as_bytes()));
                 if expanded > limit {
                     return Err(Error::EventLimit { limit });
                 }
-                attr.normalized_value_with(XmlVersion::Explicit1_0, 1, |name| {
-                    quick_xml::escape::resolve_predefined_entity(name)
-                        .or_else(|| entities.get(name))
-                })?
+                entities.normalize(&attr)?
             } else {
                 attr.normalized_value(XmlVersion::Explicit1_0)?
             };
