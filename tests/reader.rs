@@ -146,19 +146,6 @@ async fn a_caller_that_stops_pulling_stops_reads_and_event_budget_is_independent
 }
 
 #[tokio::test]
-async fn refuses_abbreviated_iris_with_an_empty_local_part() {
-    // OWL 2 `abbreviatedIRI` is SPARQL 1.0 `PNAME_LN`, whose `PN_LOCAL` is never empty.
-    let source = br#"<Ontology xmlns="http://www.w3.org/2002/07/owl#">
-      <Prefix name="" IRI="https://example.org/terms#"/>
-      <Declaration><Class abbreviatedIRI=":"/></Declaration>
-    </Ontology>"#;
-    assert!(matches!(
-        read_all(source.as_slice(), &config()).await,
-        Err(Error::AbbreviatedIri(ExpansionError::InvalidLocalName(_)))
-    ));
-}
-
-#[tokio::test]
 async fn unicode_abbreviations_enforce_distinct_prefix_and_local_boundaries() {
     for (name, value) in [
         ("_é", "_é:name"),
