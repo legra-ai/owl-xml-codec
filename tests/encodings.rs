@@ -145,6 +145,7 @@ async fn a_source_that_fails_is_no_wrong_encoding() {
     let bytes = [head.as_bytes(), b"\xE4\xB8"].concat();
     for piece in [1, usize::MAX] {
         let mut reader = OwlXmlReader::new(Pieces::new(&bytes, piece).failing(), config());
+        assert!(matches!(reader.next_event().await, Ok(Some(_))));
         let result = reader.next_event().await;
         assert!(matches!(result, Err(Error::Io(_))), "{result:?}");
         assert_eq!(reader.error_position(), None);
