@@ -14,7 +14,9 @@ use super::element_names::ElementNames;
 use super::frame::*;
 use super::property_axiom::*;
 use super::terms::{Terms, resolve};
-use crate::{Config, Error, OntologyEvent, local_entities::LocalEntities};
+use xml_input::Doctype;
+
+use crate::{Config, Error, OntologyEvent};
 
 pub(crate) struct Machine {
     pub(crate) config: Config,
@@ -31,12 +33,35 @@ pub(crate) struct Machine {
 }
 
 impl Machine {
+    /// The start tag with the attributes that a DOCTYPE gives it, which count
+    /// as text of the axiom.
+    pub(crate) fn complete<'e>(
+        &mut self,
+        entities: &mut Doctype,
+        element: BytesStart<'e>,
+    ) -> Result<BytesStart<'e>, Error> {
+        if !entities.has_attributes() {
+            return Ok(element);
+        }
+        let limit = self.config.max_event_bytes;
+        let name = element.name().0;
+        let attributes = element.attributes().map(|attr| {
+            let attr = attr.map_err(|_| Error::Syntax("invalid XML attribute"))?;
+            Ok::<_, Error>((attr.key.0, attr.value))
+        });
+        let Some(tag) = entities.complete(name, attributes, limit)? else {
+            return Ok(element);
+        };
+        self.terms.text.charge(tag.added)?;
+        Ok(BytesStart::from_content(tag.content, name.len()))
+    }
+
     /// Open a start tag's element.
     pub(crate) fn start(
         &mut self,
         resolver: &mut NamespaceResolver,
         element: &BytesStart<'_>,
-        entities: Option<&LocalEntities>,
+        entities: Option<&Doctype>,
     ) -> Result<(), Error> {
         let frame = self.open(resolver, element, entities)?;
         self.frames.push(frame);
@@ -48,7 +73,7 @@ impl Machine {
         &mut self,
         resolver: &mut NamespaceResolver,
         element: &BytesStart<'_>,
-        entities: Option<&LocalEntities>,
+        entities: Option<&Doctype>,
     ) -> Result<(), Error> {
         let frame = self.open(resolver, element, entities)?;
         self.finish(frame, resolver)
@@ -59,7 +84,7 @@ impl Machine {
         &mut self,
         resolver: &mut NamespaceResolver,
         element: &BytesStart<'_>,
-        entities: Option<&LocalEntities>,
+        entities: Option<&Doctype>,
     ) -> Result<Frame, Error> {
         if self.frames.len() >= self.config.max_depth {
             return Err(Error::DepthLimit {

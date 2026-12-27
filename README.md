@@ -2,7 +2,7 @@
 
 Rust reader and writer for a subset of OWL/XML.
 
-`OwlXmlReader` streams a UTF-8 XML 1.0 subset over Tokio and yields one
+`OwlXmlReader` streams an XML 1.0 subset in any usual [encoding](#encodings) over Tokio and yields one
 `OntologyEvent` per `next_event().await`. It emits ontology
 identity, prefix declarations, import IRIs, all six entity declaration kinds,
 and named-class `SubClassOf`, `EquivalentClasses`, `DisjointClasses`, and
@@ -121,6 +121,47 @@ name for a long namespace or base, a reference for a long entity, or an element
 for the long defaults of its attributes. Entities that refer to others may do so
 16 deep (`EntityDepthLimit`), and the text of all entities, and that of all
 attribute defaults, may take 1 MiB (`EntityExpansionLimit`).
+
+## Encodings
+
+The encoding is the one of the byte order mark, else the one that the caller
+gives, else the one that the XML declaration names, else UTF-8
+([RFC 7303](https://www.rfc-editor.org/rfc/rfc7303#section-3)). For the `charset`
+of an HTTP `Content-Type`:
+
+```rust
+use owl_xml_codec::{CharacterEncoding, Config, EncodingError};
+
+fn with_charset(config: Config, charset: &str) -> Result<Config, EncodingError> {
+    // An unknown name is refused here, before the document is read.
+    let encoding: CharacterEncoding = charset.parse()?;
+    Ok(config.with_encoding(encoding))
+}
+```
+
+| Name | What the reader does |
+|---|---|
+| `UTF-8` | reads the bytes in place, without a copy |
+| `UTF-16`, `UTF-16LE`, `UTF-16BE` | needs a byte order mark, an XML declaration that names it, or the caller's word |
+| `US-ASCII` | refuses every other byte |
+| `ISO-8859-1` | reads the real one, as XML and IANA define it: the bytes 80 to 9F are control characters, not the quotes and dashes of `windows-1252` |
+| `windows-1252`, the other parts of ISO-8859, `GB18030`, `Shift_JIS` and all else that [`xml-input`](https://crates.io/crates/xml-input) lists | reads it |
+| `ISO-2022-JP`, UTF-32, UTF-7, EBCDIC and unknown names | refuses the document (`EncodingError::Unsupported`) |
+
+A name in the XML declaration that the byte order mark or the first bytes
+contradict is `EncodingError::Contradiction`, unless the caller gave the
+encoding: then the name is not looked at. Bytes that are wrong in the encoding are
+`EncodingError::Malformed`, with the place of the first one. Wrong UTF-8 is
+`Error::Xml`.
+
+The document is decoded as it is read, in the input buffer. Besides that, the
+reader keeps what its first read had after the XML declaration until it is
+decoded, at most one input buffer. All limits count the text
+in UTF-8, apart from that of the document, which counts the bytes of the source. So do the byte
+offsets of positions. They are exact, except in GB2312, GBK, GB18030 and EUC-JP:
+there every character outside ASCII counts as two bytes, or four beyond U+FFFF, so
+the offset is off after one of the rare characters with another length. The place
+in `EncodingError::Malformed` and all line numbers are always exact.
 
 ## Document types
 

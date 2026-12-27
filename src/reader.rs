@@ -6,12 +6,12 @@ use quick_xml::events::{BytesStart, Event};
 use quick_xml::name::{DEFAULT_MAX_NAMESPACE_BINDINGS, NamespaceResolver};
 use rdf_structural_model::DocumentPosition;
 use tokio::io::AsyncRead;
+use xml_input::{Doctype, InvalidDoctype, Utf8Source};
 
 use crate::buffers::ReaderBuffers;
 use crate::document::{Machine, check_text};
 use crate::event_input::EventInput;
 use crate::indent::Indent;
-use crate::local_entities::LocalEntities;
 use crate::{Config, Error, Occurrences, OntologyEvent};
 
 type Source<R> = Reader<EventInput<R>>;
@@ -24,7 +24,12 @@ enum State {
     Failed,
 }
 
-/// Decodes UTF-8 XML 1.0 OWL/XML and yields one ontology event per pull.
+/// Decodes XML 1.0 OWL/XML and yields one ontology event per pull.
+///
+/// The document is in the encoding of its byte order mark, of
+/// [`Config::with_encoding`] or of its XML declaration, or else in UTF-8.
+/// Positions count the bytes of the source; the README has the few encodings
+/// in which a byte offset is not always exact.
 ///
 /// A DOCTYPE may declare entities, and attributes with a default. Nothing
 /// external is ever fetched: a reference to an external entity, or to one that
@@ -51,7 +56,7 @@ pub struct OwlXmlReader<R> {
     // bounded: in-scope declarations of the open elements, capped by the
     // nesting depth limit and the per-event input budget.
     namespaces: NamespaceResolver,
-    entities: Option<LocalEntities>,
+    entities: Option<Doctype>,
     /// Whether the XML declaration says `standalone="yes"`.
     standalone: bool,
     root_started: bool,
@@ -74,12 +79,12 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
     /// Read `source` in the buffers of an earlier reader.
     #[must_use]
     pub fn with_buffers(source: R, config: Config, buffers: ReaderBuffers) -> Self {
-        let mut source = Reader::from_reader(EventInput::new(
-            source,
-            config.memory,
-            (config.max_bytes as u64).saturating_add(1),
-            buffers.block,
-        ));
+        // One byte more than allowed shows that a document is too long.
+        let mut source = Utf8Source::new(source, (config.max_bytes as u64).saturating_add(1));
+        if let Some(encoding) = config.encoding {
+            source = source.with_encoding(encoding);
+        }
+        let mut source = Reader::from_reader(EventInput::new(source, config.memory, buffers.block));
         source.config_mut().check_comments = true;
         let mut namespaces = NamespaceResolver::default();
         namespaces
@@ -134,7 +139,11 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
         if let Err(error) = &result {
             self.state = State::Failed;
             if error.is_in_document() {
-                self.failed_at = Some(self.source.get_ref().event_position());
+                self.failed_at = Some(if error.is_at_start() {
+                    DocumentPosition::START
+                } else {
+                    self.source.get_ref().event_position()
+                });
             }
         }
         result
@@ -183,35 +192,28 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
     /// Check that the first element is the root a DOCTYPE names.
     fn check_root(
         root_started: &mut bool,
-        entities: Option<&LocalEntities>,
+        entities: Option<&Doctype>,
         element: &BytesStart<'_>,
     ) -> Result<(), Error> {
         if !std::mem::replace(root_started, true)
             && let Some(dtd) = entities
-            && element.name().as_ref() != dtd.root.as_str()
+            && element.name().as_ref() != dtd.root()
         {
             return Err(Error::Syntax("DOCTYPE does not name the root element"));
         }
         Ok(())
     }
 
-    /// The start tag with the attributes that a DOCTYPE gives it, which count
-    /// as text of the axiom.
-    fn complete<'e>(
-        machine: &mut Machine,
-        entities: Option<&LocalEntities>,
-        element: BytesStart<'e>,
-    ) -> Result<BytesStart<'e>, Error> {
-        let limit = machine.config.max_event_bytes;
-        let completed = match entities {
-            Some(entities) => entities.complete(&element, limit)?,
-            None => None,
-        };
-        let Some((completed, added)) = completed else {
-            return Ok(element);
-        };
-        machine.terms.text.charge(added)?;
-        Ok(completed)
+    /// Why the tokenizer could not read an event from `input`.
+    #[cold]
+    fn read_error(input: &EventInput<R>, limit: usize, error: quick_xml::Error) -> Error {
+        match (error, input.failure()) {
+            // The limit may have cut the last character.
+            (_, Some(_)) if input.delivered() > limit as u64 => Error::InputLimit { limit },
+            (_, Some(error)) => Error::Encoding(error),
+            (quick_xml::Error::Io(error), None) => Error::Io(error),
+            (error, None) => Error::Xml(error),
+        }
     }
 
     /// Give the comments of `event`, which was just read, their place.
@@ -268,7 +270,7 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
         } else {
             self.source.read_event_into_async(&mut self.buffer).await
         };
-        let consumed = self.source.get_ref().consumed();
+        let consumed = self.source.get_mut().consumed();
         if consumed > max_bytes as u64 {
             return Err(Error::InputLimit { limit: max_bytes });
         }
@@ -277,10 +279,10 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
                 limit: max_event_bytes,
             });
         }
-        let event = result.map_err(|error| match error {
-            quick_xml::Error::Io(error) => Error::Io(error),
-            error => Error::Xml(error),
-        })?;
+        let event = match result {
+            Ok(event) => event,
+            Err(error) => return Err(Self::read_error(self.source.get_ref(), max_bytes, error)),
+        };
         let machine = &mut self.machine;
         machine.terms.text.read_to(consumed);
         if self.comments.is_capturing() {
@@ -289,12 +291,18 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
         match event {
             Event::Start(element) => {
                 Self::check_root(&mut self.root_started, self.entities.as_ref(), &element)?;
-                let element = Self::complete(machine, self.entities.as_ref(), element)?;
+                let element = match &mut self.entities {
+                    Some(entities) => machine.complete(entities, element)?,
+                    None => element,
+                };
                 machine.start(&mut self.namespaces, &element, self.entities.as_ref())?;
             }
             Event::Empty(element) => {
                 Self::check_root(&mut self.root_started, self.entities.as_ref(), &element)?;
-                let element = Self::complete(machine, self.entities.as_ref(), element)?;
+                let element = match &mut self.entities {
+                    Some(entities) => machine.complete(entities, element)?,
+                    None => element,
+                };
                 machine.empty(&mut self.namespaces, &element, self.entities.as_ref())?;
             }
             Event::End(_) => {
@@ -319,7 +327,7 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
                     machine.append(c.encode_utf8(&mut [0; 4]))?;
                 } else {
                     let name = value.as_ref();
-                    let replacement = match &self.entities {
+                    let replacement = match &mut self.entities {
                         Some(entities) => entities.expand(name)?,
                         None => quick_xml::escape::resolve_predefined_entity(name)
                             .ok_or(Error::Syntax("undeclared XML entity"))?,
@@ -351,14 +359,13 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
                 self.instructions.add(position);
             }
             Event::Decl(value) if declaration_allowed => {
-                let encoding = value
+                // The source has read the document in the encoding.
+                value
                     .encoding()
                     .transpose()
                     .map_err(|_| Error::Syntax("invalid XML encoding declaration"))?;
-                if value.version()?.as_ref() != "1.0"
-                    || encoding.is_some_and(|name| !name.eq_ignore_ascii_case("UTF-8"))
-                {
-                    return Err(Error::Unsupported("only UTF-8 XML 1.0"));
+                if value.version()?.as_ref() != "1.0" {
+                    return Err(Error::Unsupported("only XML 1.0"));
                 }
                 self.standalone =
                     matches!(value.standalone(), Some(Ok(value)) if value.as_ref() == "yes");
@@ -368,7 +375,8 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
                 if self.root_started || self.entities.is_some() {
                     return Err(Error::Syntax("DOCTYPE must occur once before the root"));
                 }
-                let dtd = LocalEntities::parse(&value.xml10_content(), self.standalone)?;
+                let dtd = Doctype::parse(value.as_ref(), self.standalone)
+                    .map_err(|InvalidDoctype { error, .. }| error)?;
                 if !self.buffer.starts_with(b"<!DOCTYPE")
                     || !self
                         .buffer

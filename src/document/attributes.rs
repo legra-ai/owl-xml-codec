@@ -7,7 +7,9 @@ use quick_xml::name::{Namespace, NamespaceResolver, PrefixDeclaration, QName, Re
 use smallvec::SmallVec;
 
 use super::frame::*;
-use crate::{Error, local_entities::LocalEntities, prefix_table::NcName};
+use xml_input::Doctype;
+
+use crate::{Error, prefix_table::NcName};
 
 /// The expanded name of an OWL/XML attribute; the names the codec reads
 /// are told apart without comparing text again.
@@ -116,7 +118,7 @@ impl<'a> Attributes<'a> {
         &mut self,
         resolver: &mut NamespaceResolver,
         element: &'a BytesStart<'_>,
-        entities: Option<&LocalEntities>,
+        entities: Option<&Doctype>,
         limit: usize,
     ) -> Result<(), Error> {
         // bounded: the prefixed attributes and the namespace declarations of
@@ -135,11 +137,14 @@ impl<'a> Attributes<'a> {
             let value = if let Some(entities) = entities {
                 expanded = expanded
                     .saturating_add(attr.value.len())
-                    .saturating_add(entities.added_bytes(attr.value.as_bytes()));
+                    .saturating_add(entities.added_bytes(&attr.value));
                 if expanded > limit {
                     return Err(Error::EventLimit { limit });
                 }
-                entities.normalize(&attr)?
+                match entities.normalize(&attr.value)? {
+                    Cow::Owned(value) => Cow::Owned(value),
+                    Cow::Borrowed(_) => attr.value,
+                }
             } else {
                 attr.normalized_value(XmlVersion::Explicit1_0)?
             };
