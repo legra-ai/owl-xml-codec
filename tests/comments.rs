@@ -180,6 +180,40 @@ async fn what_nobody_asks_for_is_counted() {
     }
 }
 
+/// Those in a DOCTYPE are counted, and never kept.
+#[tokio::test]
+async fn a_doctype_has_comments_and_instructions() {
+    let document = "<!-- a -->\n<!DOCTYPE Ontology [\r\n<!ENTITY é \"<!-- no -->\">\n\
+        §<!-- it's --><!ENTITY f '<?no?>'>\n\n¶<?p \"?><!-- two\nlines --><?q?>]>\n\
+        <Ontology xmlns='http://www.w3.org/2002/07/owl#'><?r?><!-- b --></Ontology>";
+    let at = |mark: char| {
+        let (before, _) = document.split_once(mark).unwrap();
+        DocumentPosition::START.after(before.replace('§', "").as_bytes())
+    };
+    let plain = document.replace(['§', '¶'], "");
+    for pieces in [1, 7, usize::MAX] {
+        for kept in [false, true] {
+            let source = Pieces::new(plain.as_bytes(), pieces);
+            let mut reader = OwlXmlReader::new(source, config());
+            if kept {
+                reader = reader.with_comments(size(1 << 16));
+            }
+            assert_eq!(reader.doctype_comments().count(), 0);
+            let mut taken = 0;
+            while reader.next_event().await.unwrap().is_some() {
+                taken += reader.take_comments().len();
+            }
+            taken += reader.take_comments().len();
+            assert_eq!(taken, if kept { 2 } else { 0 });
+            assert_eq!(reader.comments().count(), 2);
+            assert_eq!(reader.doctype_comments().count(), 2);
+            assert_eq!(reader.doctype_comments().first(), Some(at('§')));
+            assert_eq!(reader.instructions().count(), 3);
+            assert_eq!(reader.instructions().first(), Some(at('¶')));
+        }
+    }
+}
+
 #[tokio::test]
 async fn comments_that_are_held_are_limited() {
     let open = "<Ontology xmlns='http://www.w3.org/2002/07/owl#'>";

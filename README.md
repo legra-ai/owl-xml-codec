@@ -44,7 +44,9 @@ Everything the reader keeps of a document has a limit, listed under
 [Untrusted input](#untrusted-input). The reader reads
 XML only while the caller pulls, with one input buffer of source read-ahead, 8 KiB by default (see [Memory](#memory)).
 After an error it yields `Error::Failed`, and `OwlXmlReader::error_position`
-tells the byte offset and line of the XML event at which reading failed. Use a transactional consumer if a
+tells the byte offset and line of the XML event at which reading failed.
+`event_position` tells them for the start tag of the last event, for a message about an
+axiom that could be read. Use a transactional consumer if a
 later parse error must roll back previously pulled events. Dropping a pending
 `next_event` future can discard input the tokenizer already consumed, which a
 partially read XML event cannot recover; the next call then returns
@@ -161,6 +163,30 @@ contradict is `EncodingError::Contradiction`, unless the caller gave the
 encoding: then the name is not looked at. Bytes that are wrong in the encoding are
 `EncodingError::Malformed`, with the place of the first one.
 
+After reading, and also after an error, `OwlXmlReader::encoding` tells the
+encoding in which the document was read, and `OwlXmlReader::declared_encoding`
+the name in its XML declaration, also where that did not count. A program that
+writes the document again in UTF-8 can warn with them: an editor that has the
+file open in another encoding may save it in that one, and then the new
+declaration is wrong.
+
+```rust
+use owl_xml_codec::{CharacterEncoding, OwlXmlReader};
+use tokio::io::AsyncRead;
+
+fn warning(reader: &OwlXmlReader<impl AsyncRead + Unpin>) -> Option<String> {
+    // Also for text that an editor passed on, which is read as UTF-8.
+    if let Some(name) = reader.declared_encoding()
+        && name.parse::<CharacterEncoding>() != Ok(CharacterEncoding::UTF_8)
+    {
+        return Some(format!("The file said it is in {name}; save it as UTF-8."));
+    }
+    let encoding = reader.encoding()?;
+    (encoding != CharacterEncoding::UTF_8)
+        .then(|| format!("The file was in {encoding}; save it as UTF-8."))
+}
+```
+
 The document is decoded as it is read, in the input buffer. Besides that, the
 reader keeps what its first read had after the XML declaration until it is
 decoded, at most one input buffer. All limits count the text
@@ -191,7 +217,8 @@ XML 1.0 says:
 Comments and processing instructions are not part of an ontology.
 `OwlXmlReader::comments` and `OwlXmlReader::instructions` tell how many the
 reader has passed and where the first one is, so that a program can warn before
-it writes a document without them.
+it writes a document without them. `OwlXmlReader::doctype_comments` tells the same
+of the comments in a DOCTYPE, which are never kept.
 
 `OwlXmlReader::with_comments` keeps the comments, and `take_comments` hands over
 each one with its `CommentPlace`: at the top of the document, above an event,

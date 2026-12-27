@@ -1,5 +1,9 @@
 //! The pull reader: one XML event read per pull until an ontology event completes.
 
+mod doctype_notes;
+mod encoding;
+mod position;
+
 use owl_structural_model::{CommentTrack, EventRole};
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
@@ -59,11 +63,17 @@ pub struct OwlXmlReader<R> {
     entities: Option<Doctype>,
     /// Whether the XML declaration says `standalone="yes"`.
     standalone: bool,
+    /// The encoding that the XML declaration names.
+    // bounded: a part of one XML event.
+    declared_encoding: Option<Box<str>>,
     root_started: bool,
     pub(crate) comments: CommentTrack,
     indent: Indent,
     pub(crate) instructions: Occurrences,
+    pub(crate) doctype_comments: Occurrences,
     state: State,
+    /// Whether an ontology event was returned.
+    has_event: bool,
     /// Where reading failed on the document itself.
     failed_at: Option<DocumentPosition>,
     /// Set while a pull is awaiting input; still set on entry only when the
@@ -93,11 +103,14 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
             namespaces,
             entities: None,
             standalone: false,
+            declared_encoding: None,
             root_started: false,
             comments: CommentTrack::default(),
             indent: Indent::default(),
             instructions: Occurrences::default(),
+            doctype_comments: Occurrences::default(),
             state: State::Fresh,
+            has_event: false,
             failed_at: None,
             pulling: false,
         }
@@ -146,17 +159,6 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
         result
     }
 
-    /// Where the document could not be read further: the byte offset and
-    /// line of the start of the XML event (tag, text, comment and so on) at
-    /// which reading failed. It does not depend on how the source divides
-    /// its bytes into reads.
-    ///
-    /// `None` until reading fails, and also when that says nothing about the
-    /// document: the source failed or a read was cancelled.
-    pub const fn error_position(&self) -> Option<DocumentPosition> {
-        self.failed_at
-    }
-
     fn check_config(&self) -> Result<(), Error> {
         let config = &self.machine.config;
         if config
@@ -175,6 +177,7 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
         loop {
             self.read_event().await?;
             if let Some(event) = self.machine.output.take() {
+                self.has_event = true;
                 if self.comments.is_capturing() {
                     self.end_event(&event);
                 }
@@ -278,6 +281,9 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
         }
         match event {
             Event::Start(element) => {
+                if machine.starts_event() {
+                    self.source.get_mut().mark_member();
+                }
                 Self::check_root(&mut self.root_started, self.entities.as_ref(), &element)?;
                 let element = match &mut self.entities {
                     Some(entities) => machine.complete(entities, element)?,
@@ -286,6 +292,9 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
                 machine.start(&mut self.namespaces, &element, self.entities.as_ref())?;
             }
             Event::Empty(element) => {
+                if machine.starts_event() {
+                    self.source.get_mut().mark_member();
+                }
                 Self::check_root(&mut self.root_started, self.entities.as_ref(), &element)?;
                 let element = match &mut self.entities {
                     Some(entities) => machine.complete(entities, element)?,
@@ -348,10 +357,11 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
             }
             Event::Decl(value) if declaration_allowed => {
                 // The source has read the document in the encoding.
-                value
+                self.declared_encoding = value
                     .encoding()
                     .transpose()
-                    .map_err(|_| Error::Syntax("invalid XML encoding declaration"))?;
+                    .map_err(|_| Error::Syntax("invalid XML encoding declaration"))?
+                    .map(|name| name.as_ref().into());
                 if value.version()?.as_ref() != "1.0" {
                     return Err(Error::Unsupported("only XML 1.0"));
                 }
@@ -374,6 +384,7 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
                     return Err(Error::Syntax("invalid DOCTYPE opener"));
                 }
                 self.entities = Some(dtd);
+                self.count_doctype_notes();
             }
             Event::Eof if machine.closed() => {
                 self.comments.event(EventRole::End, false);

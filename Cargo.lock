@@ -873,9 +873,9 @@ dependencies = [
 
 [[package]]
 name = "xml-input"
-version = "0.0.1"
+version = "0.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4e1ab4b3fb5eef8b6950abce65fbb6b542e89838018b7aa8cbf942652e36d9d2"
+checksum = "19aa81da65764c9654c8c9242c6f1f6a201c98860aa18631471364c766eeabc0"
 dependencies = [
  "encoding_rs",
  "iri-namespace",

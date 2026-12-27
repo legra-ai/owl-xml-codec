@@ -37,14 +37,21 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
     }
 
     /// The number of comments so far, kept or not. All of them are counted
-    /// once the reader has returned `None`, but for those in a document type
-    /// declaration.
+    /// once the reader has returned `None`, but for the
+    /// [`doctype_comments`](Self::doctype_comments).
     pub const fn comments(&self) -> Occurrences {
         self.comments.seen()
     }
 
-    /// The number of processing instructions so far, counted as the comments
-    /// are. The reader keeps none, so a program that writes the document
+    /// The number of comments in the document type declaration. The reader
+    /// never keeps them, also not [`with_comments`](Self::with_comments), so a
+    /// program that writes the document again loses them.
+    pub const fn doctype_comments(&self) -> Occurrences {
+        self.doctype_comments
+    }
+
+    /// The number of processing instructions so far, those in the document
+    /// type declaration included. The reader keeps none, so a program that writes the document
     /// again loses them. The XML declaration is no processing instruction.
     pub const fn instructions(&self) -> Occurrences {
         self.instructions

@@ -63,13 +63,15 @@ pub fn document(name: &str, word: &str) -> String {
     )
 }
 
-/// What a document gives: its events, the places of its comments, its first
-/// instruction, and how it ends.
+/// What a document gives: its events and where they start, the places of its comments, its first
+/// instruction and DOCTYPE comment, and how it ends.
 #[derive(Debug)]
 pub struct Outcome {
     pub events: Vec<OntologyEvent>,
+    pub positions: Vec<DocumentPosition>,
     pub comments: Vec<(String, DocumentPosition)>,
     pub instruction: Option<DocumentPosition>,
+    pub doctype_comment: Option<DocumentPosition>,
     pub failed_at: Option<DocumentPosition>,
     pub result: Result<(), Error>,
 }
@@ -78,21 +80,27 @@ pub async fn read(bytes: &[u8], piece: usize, config: Config) -> Outcome {
     let source = Pieces::new(bytes, piece).waiting();
     let mut reader = OwlXmlReader::new(source, config).with_comments(NonZeroUsize::MAX);
     let mut events = Vec::new();
+    let mut positions = Vec::new();
     let mut comments = Vec::new();
     let result = loop {
         let event = reader.next_event().await;
         let taken = reader.take_comments().into_iter();
         comments.extend(taken.map(|(_, c)| (c.text().to_owned(), c.position())));
         match event {
-            Ok(Some(event)) => events.push(event),
+            Ok(Some(event)) => {
+                events.push(event);
+                positions.push(reader.event_position().unwrap());
+            }
             Ok(None) => break Ok(()),
             Err(error) => break Err(error),
         }
     };
     Outcome {
         events,
+        positions,
         comments,
         instruction: reader.instructions().first(),
+        doctype_comment: reader.doctype_comments().first(),
         failed_at: reader.error_position(),
         result,
     }
