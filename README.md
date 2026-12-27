@@ -191,6 +191,21 @@ async fn comments() -> Result<(), Error> {
 }
 ```
 
+`OwlXmlWriter::write_commented` writes an event with the comments above and
+beside it, and `write_comments` those of the document, before its first event
+and after its last. They come back with the same text and place. Only a comment
+within an event goes above it, because the place does not tell at which operand
+it stood.
+
+XML allows no two hyphens in a row in a comment, no hyphen at its end and few
+control characters. Such a comment is refused with `WriteError::Comment`, which
+has its position. Nothing is written then, so the program can write the event
+again without that comment, and tell that it is lost. The comments between the
+last member and the end tag also go to `write_comments`, before `finish`.
+
+`write_empty_line` sets apart groups of axioms. It writes nothing where an empty
+line is already, so a program can ask for one before every group.
+
 ## Memory
 
 `Config::with_memory_budget` sets how many bytes the reader may hold in its
