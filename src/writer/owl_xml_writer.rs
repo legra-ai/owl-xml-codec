@@ -8,6 +8,7 @@ use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use super::comments::Space;
 use super::encoder::Encoder;
+use super::layout::{Layout, Room};
 use super::limits::{WriteError, WriteLimits};
 use super::prefixes::WriterPrefixes;
 use super::xml_character_check::XmlCharacterCheck;
@@ -34,6 +35,10 @@ pub struct OwlXmlWriter<W> {
     prefixes: WriterPrefixes,
     /// What was written last.
     space: Space,
+    /// Opens axioms that are too long, if asked for.
+    layout: Option<Layout>,
+    /// The members of the ontology are indented, with their comments.
+    is_indented: bool,
     stopped: bool,
     blank_scope: Option<Iri<String>>,
     // bounded: one encoded event, capped by `WriteLimits::event_bytes`;
@@ -51,6 +56,8 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
             stage: Stage::Header,
             prefixes: WriterPrefixes::new(limits.prefixes),
             space: Space::Empty,
+            layout: None,
+            is_indented: false,
             stopped: false,
             blank_scope: None,
             buffer: Vec::new(),
@@ -68,6 +75,22 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
     #[must_use]
     pub const fn with_depth_limit(mut self, depth: NonZeroUsize) -> Self {
         self.max_depth = Config::depth(depth);
+        self
+    }
+
+    /// Indent everything in the ontology by four spaces, and open an axiom or
+    /// annotation that is longer than `characters`: each element in it gets a
+    /// line of its own. Without this, each axiom is one line at the left edge.
+    ///
+    /// The indentation counts, and a comment beside the axiom does not. Some
+    /// things are never divided, such as a literal, so a line can still be
+    /// longer. The README has the rules. The spaces count for
+    /// [`WriteLimits::event_bytes`], and the opened text is held beside the
+    /// one that it is made of, so an event can take that twice.
+    #[must_use]
+    pub fn with_line_width(mut self, characters: NonZeroUsize) -> Self {
+        self.layout = Some(Layout::new(characters.get()));
+        self.is_indented = true;
         self
     }
 
@@ -150,12 +173,24 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
     ) -> (Vec<u8>, Result<Phase, WriteError>) {
         let needs_space =
             self.space == Space::Missing && matches!(event, OntologyEvent::Ontology(_));
-        self.encode_with(|output, stage| {
+        let mut layout = self.layout.take();
+        let encoded = self.encode_with(|output, stage| {
             output.comments_above(comments, needs_space)?;
+            output.append(output.margin)?;
+            let start = output.bytes.len();
             let next = Self::encode(stage, event, output)?;
+            if let Some(layout) = &mut layout
+                && matches!(next, Phase::Annotation | Phase::Axiom)
+            {
+                let limit = output.limit;
+                let bytes = limit - start;
+                layout.apply(&mut output.bytes, start, &Room { bytes, limit })?;
+            }
             output.comments_beside(comments)?;
             Ok(next)
-        })
+        });
+        self.layout = layout;
+        encoded
     }
 
     /// Encode into the reused buffer. The prefix table is borrowed only
@@ -170,6 +205,10 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
             limit: self.limits.event_bytes.get(),
             max_depth: self.max_depth,
             reserved: 0,
+            margin: match self.stage {
+                Stage::Members(_) if self.is_indented => Layout::INDENT,
+                _ => "",
+            },
             blank_scope: self.blank_scope.take(),
             prefixes: &mut self.prefixes,
             characters: &mut self.characters,

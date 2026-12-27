@@ -71,6 +71,7 @@ impl Encoder<'_> {
     /// Comments that each have lines of their own.
     pub(super) fn own_lines(&mut self, comments: &[Comment]) -> Result<(), WriteError> {
         for comment in comments {
+            self.append(self.margin)?;
             self.comment(comment)?;
             self.append(if comment.is_detached() { "\n\n" } else { "\n" })?;
         }
@@ -94,6 +95,9 @@ impl Encoder<'_> {
         for (index, line) in comment.lines().enumerate() {
             if index > 0 {
                 self.append("\n")?;
+                if !line.is_empty() {
+                    self.append(self.margin)?;
+                }
             }
             self.append(line)?;
         }
