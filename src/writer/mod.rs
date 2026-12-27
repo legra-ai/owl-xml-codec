@@ -3,6 +3,7 @@ mod axiom;
 mod class_expression;
 mod comments;
 mod encoder;
+mod layout;
 mod limits;
 mod node_id;
 mod owl_xml_writer;

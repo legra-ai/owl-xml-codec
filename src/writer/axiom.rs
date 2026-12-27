@@ -25,6 +25,7 @@ impl Encoder<'_> {
                 limit: self.limit,
                 max_depth: self.max_depth,
                 reserved: self.bytes.len(),
+                margin: self.margin,
                 blank_scope: self.blank_scope.take(),
                 prefixes: self.prefixes,
                 characters: &mut *self.characters,

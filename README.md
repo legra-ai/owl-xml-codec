@@ -206,6 +206,80 @@ last member and the end tag also go to `write_comments`, before `finish`.
 `write_empty_line` sets apart groups of axioms. It writes nothing where an empty
 line is already, so a program can ask for one before every group.
 
+## Long axioms
+
+The writer puts each axiom on one line, at the left edge.
+`OwlXmlWriter::with_line_width` indents everything in the ontology, and opens an
+axiom, or an annotation of the ontology, that is longer than so many characters.
+The rules are fixed, and made so that a small change in an axiom changes few
+lines:
+
+1. An element that fits on its line stays on it. The limit counts characters as
+   they are written, not bytes, and the indentation too. A comment beside the
+   axiom does not count.
+2. Otherwise each element in it has a line of its own, indented by four spaces
+   more, and so has the end tag.
+3. The same goes for each of those elements. Whether one fits depends only on its
+   own text and its indentation, not on its neighbours.
+4. An inverse property stays whole, and so does a facet with its value.
+5. The text of a literal or an IRI is never changed, because white space counts
+   there. If a literal has a line break, what it stands in does not fit.
+
+Prefixes and imports stay on one line. Comments are indented like what they are
+at, and lose that indentation when they are read.
+
+A nested axiom with a limit of 120 characters. Another operand adds one line,
+wherever it goes. The `ObjectUnionOf` fits, so it stays whole:
+
+```xml
+    <SubClassOf>
+        <Class abbreviatedIRI="ex:Teapot"/>
+        <ObjectIntersectionOf>
+            <Class abbreviatedIRI="ex:Pot"/>
+            <ObjectSomeValuesFrom>
+                <ObjectProperty abbreviatedIRI="ex:madeOf"/>
+                <Class abbreviatedIRI="ex:Clay"/>
+            </ObjectSomeValuesFrom>
+            <ObjectExactCardinality cardinality="1">
+                <ObjectInverseOf><ObjectProperty abbreviatedIRI="ex:isPartOf"/></ObjectInverseOf>
+                <ObjectUnionOf><Class abbreviatedIRI="ex:Lid"/><Class abbreviatedIRI="ex:Cork"/></ObjectUnionOf>
+            </ObjectExactCardinality>
+        </ObjectIntersectionOf>
+    </SubClassOf>
+```
+
+Annotations follow the same rules:
+
+```xml
+    <SubClassOf>
+        <Annotation>
+            <Annotation>
+                <AnnotationProperty abbreviatedIRI="dcterms:creator"/>
+                <Literal xml:lang="en">The shop on the corner</Literal>
+            </Annotation>
+            <AnnotationProperty abbreviatedIRI="skos:note"/>
+            <Literal xml:lang="en">Agreed on 3 March.</Literal>
+        </Annotation>
+        <Annotation><AnnotationProperty abbreviatedIRI="ex:source"/><IRI>https://example.com/rules</IRI></Annotation>
+        <Class abbreviatedIRI="ex:Teapot"/>
+        <Class abbreviatedIRI="ex:Pot"/>
+    </SubClassOf>
+```
+
+A long text stays on its line:
+
+```xml
+    <AnnotationAssertion>
+        <AnnotationProperty abbreviatedIRI="skos:definition"/>
+        <AbbreviatedIRI>ex:Teapot</AbbreviatedIRI>
+        <Literal xml:lang="en">A pot with a spout, a lid and a handle, in which tea is brewed and from which it is poured into cups.</Literal>
+    </AnnotationAssertion>
+```
+
+An opened axiom reads back as the same axiom, and writing that again gives the
+same text. The added line breaks and spaces count for
+`WriteLimits::event_bytes`.
+
 ## Memory
 
 `Config::with_memory_budget` sets how many bytes the reader may hold in its

@@ -19,6 +19,8 @@ pub(super) struct Encoder<'p> {
     pub(super) limit: usize,
     pub(super) max_depth: usize,
     pub(super) reserved: usize,
+    /// Comes before every line of its own.
+    pub(super) margin: &'static str,
     pub(super) blank_scope: Option<Iri<String>>,
     pub(super) prefixes: &'p mut WriterPrefixes,
     pub(super) characters: &'p mut XmlCharacterCheck,
