@@ -101,6 +101,7 @@ impl Machine {
             self.axiom_nodes = 0;
             self.terms.text.begin_axiom()?;
         }
+        self.terms.text.charge(attrs.added_to_namespaces())?;
         let own_base = attrs
             .remove(AttributeName::XmlBase)
             .map(|reference| self.own_base(&reference))
