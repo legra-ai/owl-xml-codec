@@ -5,6 +5,38 @@ use owl_structural_model::{Comment, EventComments};
 use super::{encoder::Encoder, limits::WriteError};
 use crate::document::check_text;
 
+/// What the document has before the next event, as far as empty lines matter.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Space {
+    /// An event.
+    Any,
+    /// An empty line, or nothing: the document starts here.
+    Empty,
+    /// Comments of the document, without an empty line after them. A header
+    /// needs one, or they would be above it.
+    Missing,
+}
+
+impl Space {
+    /// The space after an event, of which `bytes` are written last.
+    pub(super) fn after(bytes: &[u8]) -> Self {
+        if bytes.ends_with(b"\n\n") {
+            Self::Empty
+        } else {
+            Self::Any
+        }
+    }
+
+    /// The space after comments of the document, the last of them `last`.
+    pub(super) const fn after_comments(last: &Comment) -> Self {
+        if last.is_detached() {
+            Self::Empty
+        } else {
+            Self::Missing
+        }
+    }
+}
+
 impl Encoder<'_> {
     /// The comments above an event. Without an empty line before the header,
     /// the comments of the document would be above it too.

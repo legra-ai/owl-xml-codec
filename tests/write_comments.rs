@@ -260,3 +260,44 @@ async fn a_comment_that_xml_does_not_allow_is_refused_with_its_event() {
     let text = String::from_utf8(writer.into_inner()).unwrap();
     assert!(text.starts_with("<Ontology") && !text.contains("<!--"));
 }
+
+#[tokio::test]
+async fn an_empty_line_is_written_once() {
+    let document = Document::read(r#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><Declaration><Class IRI="urn:A"/></Declaration></Ontology>"#).await;
+    let mut writer = writer(1 << 10);
+    // The document starts here.
+    writer.write_empty_line().await.unwrap();
+    writer.write_comments(&[comment("a", false)]).await.unwrap();
+    writer.write_empty_line().await.unwrap();
+    let detached = [comment("b", true)];
+    for event in &document.events {
+        let comments = EventComments {
+            above: &[],
+            beside: &detached[..usize::from(matches!(event, OntologyEvent::Ontology(_)))],
+        };
+        writer.write_commented(event, comments).await.unwrap();
+        writer.write_empty_line().await.unwrap();
+        writer.write_empty_line().await.unwrap();
+    }
+    writer.finish().await.unwrap();
+    writer.write_empty_line().await.unwrap();
+    writer.write_comments(&detached).await.unwrap();
+    writer.write_empty_line().await.unwrap();
+    let text = String::from_utf8(writer.into_inner()).unwrap();
+    assert_eq!(
+        text,
+        r#"<!--a-->
+
+<Ontology xmlns="http://www.w3.org/2002/07/owl#"> <!--b-->
+
+<Declaration><Class IRI="urn:A"/></Declaration>
+
+</Ontology>
+
+<!--b-->
+
+"#
+    );
+    let again = Document::read(&text).await;
+    assert_eq!(again.events, document.events);
+}
