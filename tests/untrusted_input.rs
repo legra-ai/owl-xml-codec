@@ -218,8 +218,9 @@ async fn namespace_declarations_cannot_multiply() {
         written.repeat(1_000)
     );
     let config = config().with_axiom_text_limit(size(5_000));
-    let events = common::read_all(format!("{OPEN}{axiom}</Ontology>").as_bytes(), &config);
-    assert!(events.await.is_ok());
+    let document = format!("{OPEN}{axiom}</Ontology>");
+    let events = common::read_all(document.as_bytes(), &config).await;
+    assert!(events.is_ok());
 }
 
 /// An attribute default stands for as much as an entity: it counts for the
