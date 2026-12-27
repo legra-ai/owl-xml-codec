@@ -3,8 +3,9 @@
 mod common;
 
 use common::encodings::{Form, Outcome, config, document, limited, read};
+use common::pieces::Pieces;
 use encoding_rs::Encoding;
-use owl_xml_codec::{EncodingError, Error, MemoryBudget};
+use owl_xml_codec::{EncodingError, Error, MemoryBudget, OwlXmlReader};
 
 fn table(name: &str) -> Form {
     Form::Table(Encoding::for_label(name.as_bytes()).unwrap())
@@ -102,6 +103,9 @@ async fn the_encoding_of_the_caller() {
 async fn wrong_bytes_are_reported_where_they_are() {
     for (form, name, wrong) in [
         (Form::Utf8, "US-ASCII", &b"\xE9 "[..]),
+        (Form::Utf8, "UTF-8", b"\xC3<"),
+        (Form::Utf8, "UTF-8", b"\xE4\xB8"),
+        (Form::Utf8, "UTF-8", b"\xED\xA0\x80-->"),
         (table("Shift_JIS"), "Shift_JIS", b"\x82<"),
         (Form::Utf16Le, "UTF-16LE", b"\x00\xD8<\0"),
         (Form::Utf16Le, "UTF-16LE", b"<"),
@@ -131,6 +135,19 @@ async fn wrong_bytes_are_reported_where_they_are() {
                 assert_eq!(seen.failed_at.unwrap().byte_offset(), event as u64);
             }
         }
+    }
+}
+
+/// A source that fails within a character says nothing about the document.
+#[tokio::test]
+async fn a_source_that_fails_is_no_wrong_encoding() {
+    let head = "<Ontology xmlns='http://www.w3.org/2002/07/owl#'><Import>";
+    let bytes = [head.as_bytes(), b"\xE4\xB8"].concat();
+    for piece in [1, usize::MAX] {
+        let mut reader = OwlXmlReader::new(Pieces::new(&bytes, piece).failing(), config());
+        let result = reader.next_event().await;
+        assert!(matches!(result, Err(Error::Io(_))), "{result:?}");
+        assert_eq!(reader.error_position(), None);
     }
 }
 
