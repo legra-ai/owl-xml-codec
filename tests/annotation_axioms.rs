@@ -116,3 +116,23 @@ async fn a_base_keeps_its_dot_segments() {
         )))))
     );
 }
+
+/// What follows the last slash of the base is replaced before dot segments
+/// are removed (RFC 3986 section 5.2.3), so `..` there goes nowhere.
+#[tokio::test]
+async fn a_last_segment_of_dots_in_the_base_is_replaced() {
+    let events = decode(
+        br#"<Ontology xmlns="http://www.w3.org/2002/07/owl#" ontologyIRI="x" xml:base="https://example.org/a/b/.."><Declaration><Class IRI="../C"/></Declaration></Ontology>"#,
+    )
+    .await;
+    assert_eq!(
+        events[0],
+        OntologyEvent::Ontology(OntologyId::named(iri("https://example.org/a/b/x")))
+    );
+    assert_eq!(
+        events[1],
+        OntologyEvent::Axiom(Box::new(Axiom::declaration(Entity::class(iri(
+            "https://example.org/a/C"
+        )))))
+    );
+}
