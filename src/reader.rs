@@ -72,11 +72,8 @@ pub struct OwlXmlReader<R> {
 }
 
 impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
-    pub fn new(source: R, config: Config) -> Self {
-        Self::with_buffers(source, config, ReaderBuffers::new())
-    }
-
-    /// Read `source` in the buffers of an earlier reader.
+    /// Read `source` in the buffers of an earlier reader. As for
+    /// [`Self::new`], these are the bytes as they were stored or sent.
     #[must_use]
     pub fn with_buffers(source: R, config: Config, buffers: ReaderBuffers) -> Self {
         // One byte more than allowed shows that a document is too long.
