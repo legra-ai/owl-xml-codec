@@ -189,6 +189,40 @@ async fn entities_cannot_multiply() {
     ));
 }
 
+/// The name of a namespace is no text of the axiom, but what an entity adds to
+/// it is held as long as the element is open.
+#[tokio::test]
+async fn namespace_declarations_cannot_multiply() {
+    let long = "x".repeat(60_000);
+    let head = format!("<!DOCTYPE Ontology [<!ENTITY l '{long}'>]>{OPEN}");
+    let one_axiom = format!(
+        "{head}<EquivalentClasses>{}",
+        "<Class IRI='urn:a' xmlns:p='&l;'/>".repeat(1_000)
+    );
+    assert!(matches!(
+        error(&one_axiom, config()).await,
+        Error::AxiomTextLimit { .. }
+    ));
+    let many_axioms = format!(
+        "{head}{}",
+        "<Declaration xmlns:p='&l;'><Class IRI='urn:a'/></Declaration>".repeat(5_000)
+    );
+    assert!(matches!(
+        error(&many_axioms, config()).await,
+        Error::ExpansionLimit { .. }
+    ));
+    // One that is written out counts for nothing.
+    let written = "<Class IRI='urn:a' xmlns:p='urn:a-long-name-of-a-namespace'/>";
+    let axiom = format!(
+        "<EquivalentClasses>{}</EquivalentClasses>",
+        written.repeat(1_000)
+    );
+    let config = config().with_axiom_text_limit(size(5_000));
+    let document = format!("{OPEN}{axiom}</Ontology>");
+    let events = common::read_all(document.as_bytes(), &config).await;
+    assert!(events.is_ok());
+}
+
 /// An attribute default stands for as much as an entity: it counts for the
 /// tag, for the axiom and for the document.
 #[tokio::test]

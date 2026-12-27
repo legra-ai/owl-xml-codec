@@ -62,6 +62,8 @@ pub(super) struct Attributes<'a> {
     entries: SmallVec<[Attribute<'a>; 2]>,
     /// Whether the element declares namespaces and so opened a resolver scope.
     scoped: bool,
+    /// How many bytes entities add to the names of those namespaces.
+    added_to_namespaces: usize,
 }
 
 /// The form of a raw attribute name, found with one scan for its colon.
@@ -99,6 +101,7 @@ impl<'a> Attributes<'a> {
         Self {
             entries: SmallVec::new(),
             scoped: false,
+            added_to_namespaces: 0,
         }
     }
 
@@ -134,10 +137,12 @@ impl<'a> Attributes<'a> {
         attributes.with_checks(false);
         for attr in attributes {
             let attr = attr.map_err(|_| Error::Syntax("invalid XML attribute"))?;
+            let mut added = 0;
             let value = if let Some(entities) = entities {
+                added = entities.added_bytes(&attr.value);
                 expanded = expanded
                     .saturating_add(attr.value.len())
-                    .saturating_add(entities.added_bytes(&attr.value));
+                    .saturating_add(added);
                 if expanded > limit {
                     return Err(Error::EventLimit { limit });
                 }
@@ -155,6 +160,7 @@ impl<'a> Attributes<'a> {
                     return Err(Error::Syntax("invalid XML attribute"));
                 }
                 bindings.push(attr.key);
+                self.added_to_namespaces += added;
                 if let PrefixDeclaration::Named(name) = prefix
                     && (!NcName::is_valid(name) || value.is_empty())
                 {
@@ -228,6 +234,12 @@ impl<'a> Attributes<'a> {
     /// Whether the element opened a namespace scope, which its end closes.
     pub(super) const fn scoped(&self) -> bool {
         self.scoped
+    }
+
+    /// How many bytes entities add to the names of the namespaces that the
+    /// element declares. They are held until it is closed.
+    pub(super) const fn added_to_namespaces(&self) -> usize {
+        self.added_to_namespaces
     }
 
     pub(super) fn remove(&mut self, key: AttributeName<'_>) -> Option<Cow<'a, str>> {

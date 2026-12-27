@@ -4,8 +4,9 @@ use std::task::{Context, Poll, ready};
 
 use rdf_structural_model::DocumentPosition;
 use tokio::io::{AsyncBufRead, AsyncRead, ReadBuf};
-use xml_input::{EncodingError, ReadError, Utf8Source};
+use xml_input::{CharacterEncoding, EncodingError, ReadError, Utf8Source};
 
+use crate::Error;
 use crate::budget::MemoryPlan;
 use crate::next_event::NextEvent;
 
@@ -96,9 +97,36 @@ impl<R> EventInput<R> {
         self.exceeded
     }
 
-    /// Why the source has no more text, if that is due to its encoding.
-    pub(crate) fn failure(&self) -> Option<EncodingError> {
-        self.failure.clone()
+    /// Why the tokenizer could not read an event, of which it has the bytes
+    /// `event`, from a document of at most `limit` bytes.
+    #[cold]
+    pub(crate) fn read_error(&self, error: quick_xml::Error, event: &[u8], limit: usize) -> Error {
+        let wrong = match (&self.failure, error) {
+            (Some(failure), _) => failure.clone(),
+            // The source failed, perhaps within a character.
+            (None, quick_xml::Error::Io(error)) => return Error::Io(error),
+            (None, error) => match self.malformed(event) {
+                Some(wrong) => wrong,
+                None => return Error::Xml(error),
+            },
+        };
+        // The limit may have cut the last character.
+        if self.delivered() > limit as u64 {
+            return Error::InputLimit { limit };
+        }
+        Error::Encoding(wrong)
+    }
+
+    /// What is wrong in the current `event`. The source does not check a
+    /// document in UTF-8. The tokenizer does, but does not tell the place.
+    fn malformed(&self, event: &[u8]) -> Option<EncodingError> {
+        let valid = std::str::from_utf8(event).err()?.valid_up_to();
+        let place = self.after(self.event_position(), &event[..valid]);
+        Some(EncodingError::Malformed {
+            encoding: CharacterEncoding::UTF_8,
+            byte_offset: place.byte_offset(),
+            line: place.line(),
+        })
     }
 
     /// How many bytes the source has delivered.

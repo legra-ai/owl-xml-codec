@@ -201,18 +201,6 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
         Ok(())
     }
 
-    /// Why the tokenizer could not read an event from `input`.
-    #[cold]
-    fn read_error(input: &EventInput<R>, limit: usize, error: quick_xml::Error) -> Error {
-        match (error, input.failure()) {
-            // The limit may have cut the last character.
-            (_, Some(_)) if input.delivered() > limit as u64 => Error::InputLimit { limit },
-            (_, Some(error)) => Error::Encoding(error),
-            (quick_xml::Error::Io(error), None) => Error::Io(error),
-            (error, None) => Error::Xml(error),
-        }
-    }
-
     /// Give the comments of `event`, which was just read, their place.
     fn end_event(&mut self, event: &OntologyEvent) {
         let role = match event {
@@ -278,7 +266,10 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
         }
         let event = match result {
             Ok(event) => event,
-            Err(error) => return Err(Self::read_error(self.source.get_ref(), max_bytes, error)),
+            Err(error) => {
+                let input = self.source.get_ref();
+                return Err(input.read_error(error, &self.buffer, max_bytes));
+            }
         };
         let machine = &mut self.machine;
         machine.terms.text.read_to(consumed);

@@ -217,8 +217,7 @@ impl From<DoctypeError> for Error {
 pub enum Error {
     #[error("OWL/XML input I/O failed: {0}")]
     Io(std::sync::Arc<std::io::Error>),
-    /// The characters of the document cannot be read. Wrong UTF-8 is
-    /// [`Self::Xml`].
+    /// The characters of the document cannot be read.
     #[error(transparent)]
     Encoding(#[from] EncodingError),
     #[error("XML parsing failed: {0}")]

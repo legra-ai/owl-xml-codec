@@ -159,8 +159,7 @@ fn with_charset(config: Config, charset: &str) -> Result<Config, EncodingError> 
 A name in the XML declaration that the byte order mark or the first bytes
 contradict is `EncodingError::Contradiction`, unless the caller gave the
 encoding: then the name is not looked at. Bytes that are wrong in the encoding are
-`EncodingError::Malformed`, with the place of the first one. Wrong UTF-8 is
-`Error::Xml`.
+`EncodingError::Malformed`, with the place of the first one.
 
 The document is decoded as it is read, in the input buffer. Besides that, the
 reader keeps what its first read had after the XML declaration until it is
