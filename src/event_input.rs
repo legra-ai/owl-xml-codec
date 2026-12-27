@@ -4,6 +4,7 @@ use std::task::{Context, Poll, ready};
 
 use rdf_structural_model::DocumentPosition;
 use tokio::io::{AsyncBufRead, AsyncRead, ReadBuf};
+use xml_input::{EncodingError, ReadError, Utf8Source};
 
 use crate::budget::MemoryPlan;
 use crate::next_event::NextEvent;
@@ -13,12 +14,11 @@ const BYTE_ORDER_MARK: &[u8] = b"\xef\xbb\xbf";
 
 /// The buffered, bounded input of the XML tokenizer, in one layer.
 ///
-/// Reads the source ahead by at most one block, never takes more than the
-/// document limit from it, and gives the tokenizer at most one configured
+/// Reads the source ahead by at most one block of text in UTF-8, and gives the tokenizer at most one configured
 /// event's bytes per event. Excess data produces an error before the
 /// tokenizer can accumulate it.
 pub(crate) struct EventInput<R> {
-    source: R,
+    source: Utf8Source<R>,
     // bounded: one read-ahead block of at most `max_block` bytes.
     block: Vec<u8>,
     start: usize,
@@ -37,13 +37,18 @@ pub(crate) struct EventInput<R> {
     next_block: usize,
     /// The size up to which reads that fill the block double it.
     max_block: usize,
-    /// Bytes the source may still deliver.
-    unread: u64,
+    /// The index of the block up to which `passed` counts, and how many bytes
+    /// of the document end there.
+    passed: (usize, u64),
     /// Bytes the current event may still consume.
     remaining: usize,
     exceeded: bool,
+    /// Whether the block may be in another encoding than the document.
+    is_decoded: bool,
     /// Whether the source reported its end.
     ended: bool,
+    /// Why the source has no more text.
+    failure: Option<EncodingError>,
 }
 
 impl<R> EventInput<R> {
@@ -51,8 +56,8 @@ impl<R> EventInput<R> {
     const EARLIER: usize = usize::MAX;
 
     /// Read `source` ahead by blocks as `memory` plans them, in the
-    /// allocation of `block`, taking at most `limit` bytes from it.
-    pub(crate) fn new(source: R, memory: MemoryPlan, limit: u64, mut block: Vec<u8>) -> Self {
+    /// allocation of `block`.
+    pub(crate) fn new(source: Utf8Source<R>, memory: MemoryPlan, mut block: Vec<u8>) -> Self {
         block.truncate(memory.max_input);
         block.shrink_to_fit();
         Self {
@@ -67,10 +72,12 @@ impl<R> EventInput<R> {
             counted: (0, DocumentPosition::START),
             event: 0,
             earlier: DocumentPosition::START,
-            unread: limit,
+            passed: (0, 0),
             remaining: 0,
             exceeded: false,
+            is_decoded: true,
             ended: false,
+            failure: None,
         }
     }
 
@@ -89,9 +96,48 @@ impl<R> EventInput<R> {
         self.exceeded
     }
 
-    /// The number of bytes the tokenizer has consumed.
-    pub(crate) const fn consumed(&self) -> u64 {
-        self.front.byte_offset() + self.start as u64
+    /// Why the source has no more text, if that is due to its encoding.
+    pub(crate) fn failure(&self) -> Option<EncodingError> {
+        self.failure.clone()
+    }
+
+    /// How many bytes the source has delivered.
+    pub(crate) const fn delivered(&self) -> u64 {
+        self.source.bytes_read()
+    }
+
+    /// The number of bytes of the document the tokenizer has consumed.
+    #[inline]
+    pub(crate) fn consumed(&mut self) -> u64 {
+        if self.is_decoded {
+            self.consumed_undecoded()
+        } else {
+            self.front.byte_offset() + self.start as u64
+        }
+    }
+
+    /// The same for a block that was decoded, of which only the new part is
+    /// counted.
+    #[cold]
+    fn consumed_undecoded(&mut self) -> u64 {
+        let (from, before) = self.passed;
+        let passed = before + self.source.source_len(&self.block[from..self.start]);
+        self.passed = (self.start, passed);
+        // A place can be inexact, but the end is not.
+        if self.ended && self.start == self.end {
+            self.delivered()
+        } else {
+            passed.min(self.delivered())
+        }
+    }
+
+    /// The place after `text` of the block, which follows `position`.
+    fn after(&self, position: DocumentPosition, text: &[u8]) -> DocumentPosition {
+        let bytes = self.source.source_len(text);
+        DocumentPosition::new(
+            position.byte_offset().saturating_add(bytes),
+            position.after(text).line(),
+        )
     }
 
     /// Where the current event starts. Only blocks that were read to their
@@ -100,7 +146,7 @@ impl<R> EventInput<R> {
         if self.event == Self::EARLIER {
             self.earlier
         } else {
-            self.front.after(&self.block[..self.event])
+            self.after(self.front, &self.block[..self.event])
         }
     }
 
@@ -112,7 +158,7 @@ impl<R> EventInput<R> {
             return self.earlier;
         }
         let (from, position) = self.counted;
-        let position = position.after(&self.block[from..self.event]);
+        let position = self.after(position, &self.block[from..self.event]);
         self.counted = (self.event, position);
         position
     }
@@ -122,30 +168,20 @@ impl<R> EventInput<R> {
         let mut position = self.front;
         let mut counted = 0;
         if self.event != Self::EARLIER {
-            position = position.after(&self.block[..self.event]);
+            position = self.after(position, &self.block[..self.event]);
             counted = self.event;
             self.earlier = position;
             self.event = Self::EARLIER;
         }
-        self.front = position.after(&self.block[counted..self.end]);
+        self.front = self.after(position, &self.block[counted..self.end]);
         self.counted = (0, self.front);
+        self.passed = (0, self.front.byte_offset());
         self.start = 0;
         self.end = 0;
     }
 
-    /// Whether the document has begun with a part of a byte order mark. The
-    /// tokenizer recognises the mark only as a whole.
-    fn may_open_with_mark(&self) -> bool {
-        self.start == 0
-            && (1..BYTE_ORDER_MARK.len()).contains(&self.end)
-            && self.unread > 0
-            && !self.ended
-            && self.front == DocumentPosition::START
-            && BYTE_ORDER_MARK.starts_with(&self.block[..self.end])
-    }
-
     /// Let the first event start after a byte order mark, which the
-    /// tokenizer skips.
+    /// tokenizer skips. The source never divides it.
     fn skip_mark(&mut self) {
         if self.front == DocumentPosition::START
             && self.block[..self.end].starts_with(BYTE_ORDER_MARK)
@@ -182,7 +218,7 @@ impl<R> EventInput<R> {
 /// never a premature end of input.
 impl<R> BufRead for EventInput<R> {
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
-        if self.start == self.end && !self.ended && self.unread > 0 {
+        if self.start == self.end && !self.ended {
             return Err(io::Error::other("buffered XML event ended early"));
         }
         self.available()
@@ -204,35 +240,39 @@ impl<R> Read for EventInput<R> {
 }
 
 impl<R: AsyncRead + Unpin> EventInput<R> {
-    /// Read until there are bytes to give or the source has ended. The
-    /// start of the document is read on past a divided byte order mark.
+    /// Read until there is text to give or the source has ended.
     #[cold]
     fn poll_refill(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let this = self;
-        if this.start == this.end && this.end > 0 && this.unread > 0 {
-            this.leave_block();
+        if self.end > 0 && !self.ended {
+            self.leave_block();
         }
-        while this.start == this.end && this.unread > 0 && !this.ended || this.may_open_with_mark()
-        {
-            if this.end == 0 && this.block.len() < this.next_block {
-                // Nothing needs copying, so the old block goes first.
-                this.block = Vec::new();
-                this.block = vec![0; this.next_block];
-            }
-            let free = this.block.len() - this.end;
-            let free = usize::try_from(this.unread).map_or(free, |unread| unread.min(free));
-            let mut block = ReadBuf::new(&mut this.block[this.end..this.end + free]);
-            ready!(Pin::new(&mut this.source).poll_read(cx, &mut block))?;
-            let filled = block.filled().len();
-            if filled == this.block.len() {
-                // The source may have had more to give.
-                this.next_block = (2 * filled).min(this.max_block);
-            }
-            this.ended = filled == 0;
-            this.end += filled;
-            this.unread -= filled as u64;
-            this.skip_mark();
+        if self.ended {
+            return Poll::Ready(Ok(()));
         }
+        if self.block.len() < self.next_block {
+            // Nothing needs copying, so the old block goes first.
+            self.block = Vec::new();
+            self.block = vec![0; self.next_block];
+        }
+        let mut block = ReadBuf::new(&mut self.block);
+        match ready!(self.source.poll_read(cx, &mut block)) {
+            Ok(()) => {}
+            Err(ReadError::Io(error)) => return Poll::Ready(Err(error)),
+            Err(ReadError::Encoding(error)) => {
+                self.failure = Some(error);
+                return Poll::Ready(Err(io::Error::other("undecodable XML input")));
+            }
+        }
+        let filled = block.filled().len();
+        // A document that is decoded fills at least this much with ASCII.
+        self.is_decoded = self.source.needed_room() > 1;
+        if filled == self.block.len() || self.is_decoded && filled >= self.block.len() / 4 {
+            // The source may have had more to give.
+            self.next_block = (2 * self.block.len()).min(self.max_block);
+        }
+        self.ended = filled == 0;
+        self.end = filled;
+        self.skip_mark();
         Poll::Ready(Ok(()))
     }
 }
@@ -240,8 +280,7 @@ impl<R: AsyncRead + Unpin> EventInput<R> {
 impl<R: AsyncRead + Unpin> AsyncBufRead for EventInput<R> {
     fn poll_fill_buf(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<&[u8]>> {
         let this = self.get_mut();
-        // A byte order mark can only be incomplete before any byte is taken.
-        if this.start == this.end || this.start == 0 {
+        if this.start == this.end {
             ready!(this.poll_refill(cx))?;
         }
         Poll::Ready(this.available())

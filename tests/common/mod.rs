@@ -2,6 +2,7 @@
 
 #![allow(dead_code)]
 
+pub mod encodings;
 pub mod pieces;
 
 use std::future::Future;

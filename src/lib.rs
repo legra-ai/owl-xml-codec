@@ -1,6 +1,7 @@
 //! Bounded, asynchronous input and output for an OWL/XML document subset.
 
 use std::num::NonZeroUsize;
+use xml_input::DoctypeError;
 
 use iri_namespace::{ExpansionError, PrefixLabel};
 use iri_rfc3987::Iri;
@@ -12,7 +13,6 @@ mod commented;
 mod document;
 mod event_input;
 mod indent;
-mod local_entities;
 mod next_event;
 mod prefix_table;
 mod reader;
@@ -26,6 +26,7 @@ pub use prefix_table::PrefixDeclarationError;
 pub use rdf_structural_model::DocumentPosition;
 pub use reader::OwlXmlReader;
 pub use writer::{OwlXmlWriter, WriteError, WriteLimits};
+pub use xml_input::{CharacterEncoding, EncodingError};
 
 /// Initial document base and independent input and state budgets.
 #[derive(Clone, Debug)]
@@ -42,6 +43,7 @@ pub struct Config {
     pub(crate) max_axiom_text: usize,
     pub(crate) blank_node_scope: Option<Iri<String>>,
     pub(crate) memory: budget::MemoryPlan,
+    pub(crate) encoding: Option<CharacterEncoding>,
 }
 
 impl Config {
@@ -81,6 +83,7 @@ impl Config {
             max_axiom_text: 64 * 1024 * 1024,
             blank_node_scope: None,
             memory: budget::MemoryPlan::DEFAULT_PLAN,
+            encoding: None,
         }
     }
 
@@ -112,6 +115,16 @@ impl Config {
     pub fn with_memory_budget(mut self, budget: MemoryBudget) -> Result<Self, MemoryBudgetError> {
         self.memory = budget::MemoryPlan::try_new(budget)?;
         Ok(self)
+    }
+
+    /// Read the document in `encoding`, which the caller knows from outside
+    /// it, such as from the `charset` of an HTTP `Content-Type`. Only a byte
+    /// order mark outranks it (RFC 7303, section 3); the encoding that the
+    /// XML declaration names is not looked at.
+    #[must_use]
+    pub const fn with_encoding(mut self, encoding: CharacterEncoding) -> Self {
+        self.encoding = Some(encoding);
+        self
     }
 
     /// Bound nesting and total structural nodes in one axiom (defaults: 64 and 262,144).
@@ -181,11 +194,29 @@ pub enum OntologyEvent {
     Axiom(Box<Axiom>),
 }
 
+impl From<DoctypeError> for Error {
+    fn from(error: DoctypeError) -> Self {
+        match error {
+            DoctypeError::Syntax(message) => Self::Syntax(message),
+            DoctypeError::Unsupported(message) => Self::Unsupported(message),
+            DoctypeError::ExternalEntity { name } => Self::ExternalEntity { name },
+            DoctypeError::ExternalSubset => Self::ExternalSubset,
+            DoctypeError::DepthLimit { limit } => Self::EntityDepthLimit { limit },
+            DoctypeError::ExpansionLimit { limit } => Self::EntityExpansionLimit { limit },
+            DoctypeError::TagLimit { limit } => Self::EventLimit { limit },
+        }
+    }
+}
+
 /// Terminal failure. Events already pulled remain with the caller.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("OWL/XML input I/O failed: {0}")]
     Io(std::sync::Arc<std::io::Error>),
+    /// The characters of the document cannot be read. Wrong UTF-8 is
+    /// [`Self::Xml`].
+    #[error(transparent)]
+    Encoding(#[from] EncodingError),
     #[error("XML parsing failed: {0}")]
     Xml(#[from] quick_xml::Error),
     #[error("OWL/XML document exceeds the {limit}-byte input budget")]
@@ -242,6 +273,20 @@ pub enum Error {
 }
 
 impl Error {
+    /// Whether the error is about the document as a whole: its encoding is not
+    /// one that can be read, however much of it was read to see that.
+    pub(crate) const fn is_at_start(&self) -> bool {
+        matches!(
+            self,
+            Self::Encoding(
+                EncodingError::Unsupported { .. }
+                    | EncodingError::Contradiction { .. }
+                    | EncodingError::NoByteOrderMark
+                    | EncodingError::DeclarationLimit { .. }
+            )
+        )
+    }
+
     /// Whether the error is about the document, not about reading it.
     pub(crate) const fn is_in_document(&self) -> bool {
         !matches!(
