@@ -34,6 +34,13 @@ pub(crate) struct EventInput<R> {
     event: usize,
     /// Where the current event starts, when that was in an earlier block.
     earlier: DocumentPosition,
+    /// The start of the ontology event that was marked last, as `event`, and
+    /// where it is when that was in an earlier block.
+    member: usize,
+    earlier_member: DocumentPosition,
+    /// The place of the last member in the block whose place was asked for,
+    /// or `front`, from which the next one is counted.
+    counted_member: (usize, DocumentPosition),
     /// The size of the block from the next read on.
     next_block: usize,
     /// The size up to which reads that fill the block double it.
@@ -73,6 +80,9 @@ impl<R> EventInput<R> {
             counted: (0, DocumentPosition::START),
             event: 0,
             earlier: DocumentPosition::START,
+            member: 0,
+            earlier_member: DocumentPosition::START,
+            counted_member: (0, DocumentPosition::START),
             passed: (0, 0),
             remaining: 0,
             exceeded: false,
@@ -129,6 +139,11 @@ impl<R> EventInput<R> {
         })
     }
 
+    /// The document as the source gives it.
+    pub(crate) const fn source(&self) -> &Utf8Source<R> {
+        &self.source
+    }
+
     /// How many bytes the source has delivered.
     pub(crate) const fn delivered(&self) -> u64 {
         self.source.bytes_read()
@@ -160,7 +175,7 @@ impl<R> EventInput<R> {
     }
 
     /// The place after `text` of the block, which follows `position`.
-    fn after(&self, position: DocumentPosition, text: &[u8]) -> DocumentPosition {
+    pub(crate) fn after(&self, position: DocumentPosition, text: &[u8]) -> DocumentPosition {
         let bytes = self.source.source_len(text);
         DocumentPosition::new(
             position.byte_offset().saturating_add(bytes),
@@ -191,18 +206,47 @@ impl<R> EventInput<R> {
         position
     }
 
+    /// Let an ontology event start where the current XML event does.
+    #[inline]
+    pub(crate) fn mark_member(&mut self) {
+        self.member = self.event;
+        if self.event == Self::EARLIER {
+            self.earlier_member = self.earlier;
+        }
+    }
+
+    /// Where the ontology event starts that was marked last. The marks follow
+    /// the order of the document, so its bytes are counted once for all calls.
+    pub(crate) fn member_position(&mut self) -> DocumentPosition {
+        if self.member == Self::EARLIER {
+            return self.earlier_member;
+        }
+        let (from, position) = self.counted_member;
+        let position = self.after(position, &self.block[from..self.member]);
+        self.counted_member = (self.member, position);
+        position
+    }
+
     /// Empty the block, whose bytes are all consumed.
     fn leave_block(&mut self) {
         let mut position = self.front;
         let mut counted = 0;
+        // The current XML event does not start before the marked one.
+        if self.member != Self::EARLIER {
+            position = self.after(position, &self.block[..self.member]);
+            counted = self.member;
+            self.earlier_member = position;
+            self.member = Self::EARLIER;
+        }
         if self.event != Self::EARLIER {
-            position = self.after(position, &self.block[..self.event]);
+            position = self.after(position, &self.block[counted..self.event]);
             counted = self.event;
             self.earlier = position;
             self.event = Self::EARLIER;
         }
         self.front = self.after(position, &self.block[counted..self.end]);
         self.counted = (0, self.front);
+        self.counted_member = (0, self.front);
         self.passed = (0, self.front.byte_offset());
         self.start = 0;
         self.end = 0;

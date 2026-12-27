@@ -39,8 +39,16 @@ async fn same_as_utf8(form: Form, mark: &[u8], name: &str, word: &str) {
                 assert_eq!(at.byte_offset(), place(utf8_at.byte_offset()), "{context}");
                 assert_eq!(at.line(), utf8_at.line(), "{context}");
             }
+            for (at, utf8_at) in seen.positions.iter().zip(&expected.positions) {
+                assert_eq!(at.byte_offset(), place(utf8_at.byte_offset()), "{context}");
+                assert_eq!(at.line(), utf8_at.line(), "{context}");
+            }
             let (at, utf8_at) = (seen.instruction.unwrap(), expected.instruction.unwrap());
             assert_eq!(at.byte_offset(), place(utf8_at.byte_offset()), "{context}");
+            let (at, utf8_at) = (seen.doctype_comment, expected.doctype_comment);
+            let (at, utf8_at) = (at.unwrap(), utf8_at.unwrap());
+            assert_eq!(at.byte_offset(), place(utf8_at.byte_offset()), "{context}");
+            assert_eq!(at.line(), utf8_at.line(), "{context}");
         }
     }
 }

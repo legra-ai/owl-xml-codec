@@ -79,6 +79,13 @@ impl Machine {
         self.finish(frame, resolver)
     }
 
+    /// Whether the next element is the root or a member of it, with which an
+    /// ontology event starts.
+    #[inline]
+    pub(crate) fn starts_event(&self) -> bool {
+        self.frames.len() <= 1
+    }
+
     /// The frame of an element opened beneath the open frames.
     fn open(
         &mut self,

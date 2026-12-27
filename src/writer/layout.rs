@@ -60,7 +60,9 @@ impl<'a> Parts<'a> {
         }
     }
 
-    /// The next mark. The encoder leaves `<` and `>` only in tags.
+    /// The next mark. This counts tags, so it needs two things of the encoder:
+    /// `<` and `>` are escaped everywhere but in tags, and a literal always has an
+    /// end tag, also when it is empty.
     fn next(&mut self) -> Option<Mark<'a>> {
         let start = self.at;
         let rest = self.line.get(start + 1..)?;
