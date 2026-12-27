@@ -14,6 +14,7 @@ mod document;
 mod event_input;
 mod indent;
 mod next_event;
+mod open;
 mod prefix_table;
 mod reader;
 mod text_budget;
@@ -121,6 +122,9 @@ impl Config {
     /// it, such as from the `charset` of an HTTP `Content-Type`. Only a byte
     /// order mark outranks it (RFC 7303, section 3); the encoding that the
     /// XML declaration names is not looked at.
+    ///
+    /// Text that was decoded before it came here is in
+    /// [`CharacterEncoding::UTF_8`], whatever its declaration says.
     #[must_use]
     pub const fn with_encoding(mut self, encoding: CharacterEncoding) -> Self {
         self.encoding = Some(encoding);

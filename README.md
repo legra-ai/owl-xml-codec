@@ -124,6 +124,14 @@ attribute defaults, may take 1 MiB (`EntityExpansionLimit`).
 
 ## Encodings
 
+> **Text that is already decoded.** `OwlXmlReader::new` takes the bytes of the
+> document as they were stored or sent. For a `String` or `&str`, use
+> `OwlXmlReader::from_text(text, config)`; for a stream of decoded text, use
+> `config.with_encoding(CharacterEncoding::UTF_8)`. The XML declaration of such
+> text still names the old encoding. `OwlXmlReader::new(text.as_bytes(), config)`
+> would decode it a second time and give wrong characters without an error: with
+> `encoding="ISO-8859-1"`, `é` becomes `Ã©`.
+
 The encoding is the one of the byte order mark, else the one that the caller
 gives, else the one that the XML declaration names, else UTF-8
 ([RFC 7303](https://www.rfc-editor.org/rfc/rfc7303#section-3)). For the `charset`
