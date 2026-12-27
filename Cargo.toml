@@ -15,7 +15,7 @@ include = ["/src", "/tests", "/Cargo.toml", "/Cargo.lock", "/README.md", "/LICEN
 iri-namespace = "0.2.48"
 iri-rfc3987 = "0.3.31"
 memory-budget = { version = "0.1.35", default-features = false }
-owl-structural-model = "2.3.34"
+owl-structural-model = "2.3.47"
 rdf-structural-model = "0.7.37"
 quick-xml = { version = "0.42.0", features = ["async-tokio"] }
 thiserror = "2"

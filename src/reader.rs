@@ -1,5 +1,6 @@
 //! The pull reader: one XML event read per pull until an ontology event completes.
 
+use owl_structural_model::{CommentTrack, EventRole};
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::name::{DEFAULT_MAX_NAMESPACE_BINDINGS, NamespaceResolver};
@@ -9,8 +10,9 @@ use tokio::io::AsyncRead;
 use crate::buffers::ReaderBuffers;
 use crate::document::{Machine, check_text};
 use crate::event_input::EventInput;
+use crate::indent::Indent;
 use crate::local_entities::LocalEntities;
-use crate::{Config, Error, OntologyEvent};
+use crate::{Config, Error, Occurrences, OntologyEvent};
 
 type Source<R> = Reader<EventInput<R>>;
 
@@ -53,6 +55,9 @@ pub struct OwlXmlReader<R> {
     /// Whether the XML declaration says `standalone="yes"`.
     standalone: bool,
     root_started: bool,
+    pub(crate) comments: CommentTrack,
+    indent: Indent,
+    pub(crate) instructions: Occurrences,
     state: State,
     /// Where reading failed on the document itself.
     failed_at: Option<DocumentPosition>,
@@ -87,6 +92,9 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
             entities: None,
             standalone: false,
             root_started: false,
+            comments: CommentTrack::default(),
+            indent: Indent::default(),
+            instructions: Occurrences::default(),
             state: State::Fresh,
             failed_at: None,
             pulling: false,
@@ -161,6 +169,9 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
         loop {
             self.read_event().await?;
             if let Some(event) = self.machine.output.take() {
+                if self.comments.is_capturing() {
+                    self.end_event(&event);
+                }
                 return Ok(Some(event));
             }
             if self.state == State::Complete {
@@ -203,6 +214,43 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
         Ok(completed)
     }
 
+    /// Give the comments of `event`, which was just read, their place.
+    fn end_event(&mut self, event: &OntologyEvent) {
+        let role = match event {
+            OntologyEvent::Prefix { .. } => EventRole::Prefix,
+            _ => EventRole::Content,
+        };
+        self.comments.event(role, false);
+        if self.machine.closed() {
+            // The tag of an empty root is also its end.
+            self.comments.token();
+        }
+    }
+
+    /// Tell `comments` what stands around them: the tags and texts of the
+    /// ontology, and the white space between them.
+    fn track(comments: &mut CommentTrack, indent: &mut Indent, event: &Event<'_>) {
+        match event {
+            Event::Text(text) => {
+                let text: &str = text.as_ref();
+                let is_space = |byte: u8| matches!(byte, b' ' | b'\t' | b'\r' | b'\n');
+                let content = text.bytes().rposition(|byte| !is_space(byte));
+                let space = &text.as_bytes()[content.map_or(0, |last| last + 1)..];
+                if content.is_some() {
+                    comments.token();
+                }
+                comments.space(space);
+                indent.pass(space);
+            }
+            Event::Start(_)
+            | Event::Empty(_)
+            | Event::End(_)
+            | Event::CData(_)
+            | Event::GeneralRef(_) => comments.token(),
+            Event::Comment(_) | Event::PI(_) | Event::Decl(_) | Event::DocType(_) | Event::Eof => {}
+        }
+    }
+
     /// Read and apply one XML event; the machine holds the ontology event it
     /// completes.
     async fn read_event(&mut self) -> Result<(), Error> {
@@ -235,6 +283,9 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
         })?;
         let machine = &mut self.machine;
         machine.terms.text.read_to(consumed);
+        if self.comments.is_capturing() {
+            Self::track(&mut self.comments, &mut self.indent, &event);
+        }
         match event {
             Event::Start(element) => {
                 Self::check_root(&mut self.root_started, self.entities.as_ref(), &element)?;
@@ -278,9 +329,26 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
             }
             Event::Comment(value) => {
                 check_text(value.as_ref())?;
+                if self.comments.is_capturing() {
+                    let position = self.source.get_mut().skipped_position();
+                    let text = self.indent.outdent(value.as_ref());
+                    self.comments.comment(&text, position);
+                } else {
+                    // Only the first position counts, and it takes time to find.
+                    let first = self.comments.seen().first();
+                    let position =
+                        first.unwrap_or_else(|| self.source.get_mut().skipped_position());
+                    self.comments.comment("", position);
+                }
+                if let Some(limit) = self.comments.exceeded() {
+                    let limit = limit.get();
+                    return Err(Error::CommentLimit { limit });
+                }
             }
             Event::PI(value) => {
                 check_text(value.as_ref())?;
+                let position = self.source.get_mut().skipped_position();
+                self.instructions.add(position);
             }
             Event::Decl(value) if declaration_allowed => {
                 let encoding = value
@@ -312,6 +380,7 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
                 self.entities = Some(dtd);
             }
             Event::Eof if machine.closed() => {
+                self.comments.event(EventRole::End, false);
                 self.state = State::Complete;
             }
             Event::Eof => return Err(Error::Syntax("missing or incomplete Ontology root")),
