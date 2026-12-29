@@ -85,7 +85,7 @@ async fn refuses_unsupported_ontology_members_and_limits_prefix_state() {
     </Ontology>"#;
     assert!(matches!(
         read_all(unsupported.as_slice(), &cfg).await,
-        Err(Error::Unsupported(_))
+        Err(Error::UnsupportedElement { .. })
     ));
     assert!(matches!(
         read_all(prefixes.as_slice(), &cfg).await,

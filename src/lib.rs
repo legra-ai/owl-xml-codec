@@ -11,6 +11,7 @@ mod budget;
 mod buffers;
 mod commented;
 mod document;
+mod element_name;
 mod event_input;
 mod indent;
 mod next_event;
@@ -21,6 +22,7 @@ mod text_budget;
 mod writer;
 
 pub use buffers::ReaderBuffers;
+pub use element_name::ElementName;
 pub use memory_budget::reader::{MemoryBudget, MemoryBudgetError};
 pub use owl_structural_model::{Comment, CommentPlace, EventComments, EventNumber, Occurrences};
 pub use prefix_table::PrefixDeclarationError;
@@ -292,6 +294,15 @@ pub enum Error {
     IriReadings(Box<IriReadings>),
     #[error("invalid OWL/XML: {0}")]
     Syntax(&'static str),
+    /// An element in the namespace of OWL that is not one of OWL 2 at this
+    /// place. A rule of SWRL is `DLSafeRule`.
+    #[error("unsupported OWL/XML element <{name}>: not {expected}")]
+    UnsupportedElement {
+        /// The element.
+        name: ElementName,
+        /// What can stand there: `an ontology member`, for example.
+        expected: &'static str,
+    },
     #[error("unsupported OWL/XML construct: {0}")]
     Unsupported(&'static str),
     #[error("a pending read was cancelled after consuming input; the reader cannot resume")]
@@ -301,6 +312,13 @@ pub enum Error {
 }
 
 impl Error {
+    pub(crate) fn unsupported_element(name: &str, expected: &'static str) -> Self {
+        Self::UnsupportedElement {
+            name: ElementName::new(name),
+            expected,
+        }
+    }
+
     /// Whether the error is about the document as a whole: its encoding is not
     /// one that can be read, however much of it was read to see that.
     pub(crate) const fn is_at_start(&self) -> bool {

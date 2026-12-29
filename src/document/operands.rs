@@ -71,7 +71,7 @@ pub(super) fn class_expression(
                 })
             }
         }
-        _ => Err(Error::Unsupported("class expression")),
+        other => Err(Error::unsupported_element(other, "a class expression")),
     }
 }
 

@@ -76,7 +76,8 @@ async fn print_events(source: impl AsyncRead + Unpin) -> Result<(), Error> {
 Ontology annotations are emitted as `OntologyEvent::OntologyAnnotation`
 between imports and axioms. They use the same nested annotation, scope, and
 size limits as axiom annotations. Unlisted productions remain outside the reader slice. Unsupported input produces a
-typed error. The [pinned W3C OWL 2 Primer example](tests/w3c/SOURCE.md) round-trips all
+typed error. `Error::UnsupportedElement` has the name of the element, at most 64 bytes of it: a rule
+of SWRL, which Protégé can add, is a `DLSafeRule`. The [pinned W3C OWL 2 Primer example](tests/w3c/SOURCE.md) round-trips all
 113 axioms directly, including its two local namespace entities. Namespace declarations
 are normalized before comparing names or applying scope. Full conformance suite
 qualification remains open.

@@ -98,7 +98,7 @@ impl Phase {
                 Phase::Axiom,
                 ClassAxiom::new_frame(member)
                     .or_else(|| PropertyAxiom::new_frame(member))
-                    .ok_or(Error::Unsupported("ontology member"))?,
+                    .ok_or_else(|| Error::unsupported_element(member, "an ontology member"))?,
             ),
         })
     }

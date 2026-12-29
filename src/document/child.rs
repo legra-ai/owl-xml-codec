@@ -30,7 +30,9 @@ impl Kind {
                     "AnnotationProperty" => EntityKind::AnnotationProperty,
                     "NamedIndividual" => EntityKind::NamedIndividual,
                     "Datatype" => EntityKind::Datatype,
-                    _ => return Err(Error::Unsupported("declaration operand")),
+                    other => {
+                        return Err(Error::unsupported_element(other, "an entity to declare"));
+                    }
                 };
                 let iri = terms.entity_iri(attrs, base)?;
                 Kind::Entity(Entity::new(kind, iri))
