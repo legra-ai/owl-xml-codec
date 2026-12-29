@@ -47,6 +47,12 @@ impl Excerpt {
         &self.text
     }
 
+    /// The text without quotation marks, for a message that has it between
+    /// other characters.
+    pub(crate) const fn unquoted(&self) -> Unquoted<'_> {
+        Unquoted(self)
+    }
+
     /// Whether the document has a longer text.
     #[must_use]
     pub const fn is_cut(&self) -> bool {
@@ -56,11 +62,25 @@ impl Excerpt {
 
 impl fmt::Display for Excerpt {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(if self.is_cut_before { "\"…" } else { "\"" })?;
-        for character in self.text.chars() {
+        write!(f, "\"{}\"", self.unquoted())
+    }
+}
+
+/// Displays an [`Excerpt`] without quotation marks.
+pub(crate) struct Unquoted<'a>(&'a Excerpt);
+
+impl fmt::Display for Unquoted<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0.is_cut_before {
+            f.write_str("…")?;
+        }
+        for character in self.0.text.chars() {
             Visible(character).fmt(f)?;
         }
-        f.write_str(if self.is_cut_after { "…\"" } else { "\"" })
+        if self.0.is_cut_after {
+            f.write_str("…")?;
+        }
+        Ok(())
     }
 }
 
@@ -93,8 +113,9 @@ impl fmt::Display for Shortened<'_> {
 pub(crate) struct Visible(pub(crate) char);
 
 impl Visible {
-    /// White space other than a plain space, and what Unicode calls format
-    /// characters, fillers and variation selectors.
+    /// Control characters, white space other than a plain space, what Unicode
+    /// lets a program leave out when it shows a text
+    /// (`Default_Ignorable_Code_Point`), and U+FFF9 to U+FFFB.
     fn is_invisible(&self) -> bool {
         self.0.is_control()
             || (self.0.is_whitespace() && self.0 != ' ')
@@ -104,7 +125,8 @@ impl Visible {
                 | '\u{17B5}' | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}'
                 | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{3164}'
                 | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF0}'..='\u{FFFB}'
-                | '\u{FFFE}' | '\u{FFFF}' | '\u{E0000}'..='\u{E0FFF}'
+                | '\u{FFFE}' | '\u{FFFF}' | '\u{1BCA0}'..='\u{1BCA3}'
+                | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E0FFF}'
             )
     }
 }
@@ -121,7 +143,7 @@ impl fmt::Display for Visible {
 
 #[cfg(test)]
 mod tests {
-    use super::{Excerpt, Shortened};
+    use super::{Excerpt, Shortened, Visible};
 
     #[test]
     fn a_long_iri_has_its_start_and_its_end() {
@@ -140,6 +162,17 @@ mod tests {
             Excerpt::new(text).to_string(),
             "\"a b<U+200B>c<U+00A0>d<U+000A>e<U+202E><U+0001>é\""
         );
+        for (character, code) in [
+            ('\u{1BCA0}', "<U+1BCA0>"),
+            ('\u{1BCA3}', "<U+1BCA3>"),
+            ('\u{1D173}', "<U+1D173>"),
+            ('\u{1D17A}', "<U+1D17A>"),
+            ('\u{E0001}', "<U+E0001>"),
+        ] {
+            assert_eq!(Visible(character).to_string(), code);
+        }
+        // A note, next to the format characters of music.
+        assert_eq!(Visible('\u{1D15F}').to_string(), "\u{1D15F}");
     }
 
     #[test]

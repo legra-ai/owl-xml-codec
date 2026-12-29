@@ -74,6 +74,29 @@ async fn an_element_in_the_wrong_place_tells_what_is_expected() {
             "<Class>: it cannot stand here; expected an individual",
         ),
         (
+            "<ClassAssertion><Class IRI=\"urn:a\"/><NamedIndividual IRI=\"urn:i\"/>\
+             <NamedIndividual IRI=\"urn:j\"/></ClassAssertion>",
+            "<NamedIndividual>: it is one too many; the element around it takes one class \
+             expression and one individual",
+        ),
+        (
+            "<Declaration><Class IRI=\"urn:a\"><Class IRI=\"urn:b\"/></Class></Declaration>",
+            "<Class>: it cannot stand here; the element around it has to be empty",
+        ),
+        (
+            "<Prefix name=\"a\" IRI=\"urn:a\"><Class IRI=\"urn:b\"/></Prefix>",
+            "<Class>: it cannot stand here; the element around it has to be empty",
+        ),
+        (
+            "<Import>urn:a<Class IRI=\"urn:b\"/></Import>",
+            "<Class>: it cannot stand here; only text can",
+        ),
+        (
+            "<AnnotationAssertion><AnnotationProperty IRI=\"urn:p\"/><IRI>urn:a</IRI>\
+             <Literal>a <b/></Literal></AnnotationAssertion>",
+            "<b>: it cannot stand here; only text can",
+        ),
+        (
             "<Import>urn:a</Import><Prefix name=\"a\" IRI=\"urn:a\"/>",
             "<Prefix>: it comes too late: first every Prefix, then every Import, then the \
              annotations of the ontology, and then the axioms",
@@ -95,6 +118,11 @@ async fn an_element_in_the_wrong_place_tells_what_is_expected() {
             "&axioms;",
             "the entity &axioms;, which stands between the elements, is not supported; write \
              its content there",
+        ),
+        (
+            "&a\u{200D}b;",
+            "the entity &a<U+200D>b;, which stands between the elements, is not supported; \
+             write its content there",
         ),
     ] {
         assert_error(&ontology(members), message).await;

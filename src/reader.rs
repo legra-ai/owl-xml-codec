@@ -296,7 +296,9 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
                     Some(entities) => machine.complete(entities, element)?,
                     None => element,
                 };
-                machine.start(&mut self.namespaces, &element, self.entities.as_ref())?;
+                machine
+                    .start(&mut self.namespaces, &element, self.entities.as_ref())
+                    .map_err(|error| error.about(element.name().0))?;
             }
             Event::Empty(element) => {
                 if machine.starts_event() {
@@ -307,10 +309,14 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
                     Some(entities) => machine.complete(entities, element)?,
                     None => element,
                 };
-                machine.empty(&mut self.namespaces, &element, self.entities.as_ref())?;
+                machine
+                    .empty(&mut self.namespaces, &element, self.entities.as_ref())
+                    .map_err(|error| error.about(element.name().0))?;
             }
             Event::End(element) => {
-                machine.end(&mut self.namespaces, element.name().0)?;
+                machine
+                    .end(&mut self.namespaces)
+                    .map_err(|error| error.about(element.name().0))?;
             }
             Event::Text(value) => {
                 check_text(value.as_ref())?;

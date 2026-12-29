@@ -47,6 +47,10 @@ pub enum ElementProblem {
         /// What can, such as `a class expression`.
         expected: &'static str,
     },
+    /// The element that it is in can only have text.
+    WithinText,
+    /// The element that it is in has to be empty.
+    WithinEmpty,
     /// The element that it is in has all its parts already.
     Surplus {
         /// Those parts, such as `one class expression`.
@@ -204,6 +208,10 @@ impl fmt::Display for ElementProblem {
                 f.write_str("it has to come before the other parts of the axiom")
             }
             Self::Misplaced { expected } => write!(f, "it cannot stand here; expected {expected}"),
+            Self::WithinText => f.write_str("it cannot stand here; only text can"),
+            Self::WithinEmpty => {
+                f.write_str("it cannot stand here; the element around it has to be empty")
+            }
             Self::Surplus { parts } => {
                 write!(f, "it is one too many; the element around it takes {parts}")
             }
@@ -286,7 +294,7 @@ impl fmt::Display for ElementProblem {
     }
 }
 
-/// Where it is found, nobody knows the element: [`Error::about`] adds it.
+/// Where it is found, nobody knows the element: `Error::about` adds it.
 impl From<ElementProblem> for Error {
     fn from(problem: ElementProblem) -> Self {
         Self::Element(Box::new(ElementError {

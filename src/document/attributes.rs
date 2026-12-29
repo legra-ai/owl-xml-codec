@@ -289,18 +289,25 @@ impl<'a> Attributes<'a> {
         Ok(value)
     }
 
+    #[inline]
     pub(super) fn exhausted(self) -> Result<(), Error> {
-        let Some(Attribute { name, .. }) = self.entries.first() else {
-            return Ok(());
-        };
+        match self.entries.first() {
+            None => Ok(()),
+            Some(attribute) => Err(Self::unexpected(attribute.name)),
+        }
+    }
+
+    /// The error for an attribute that nothing has read.
+    #[cold]
+    fn unexpected(name: AttributeName<'_>) -> Error {
         let shown = Excerpt::new(name.as_str());
-        Err(match name {
+        match name {
             AttributeName::XmlLang | AttributeName::XsiSchemaLocation => {
                 ElementProblem::UnsupportedAttribute(shown)
             }
             _ => ElementProblem::UnknownAttribute(shown),
         }
-        .into())
+        .into()
     }
 }
 

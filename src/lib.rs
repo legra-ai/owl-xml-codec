@@ -277,7 +277,7 @@ pub enum Error {
     #[error(
         "the entity &{};, which stands between the elements, is not supported; write its \
          content there",
-        .name.as_str()
+        .name.unquoted()
     )]
     EntityBetweenElements {
         /// The name of the entity.

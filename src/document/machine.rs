@@ -75,7 +75,7 @@ impl Machine {
         entities: Option<&Doctype>,
     ) -> Result<(), Error> {
         let frame = self.open(resolver, element, entities)?;
-        self.finish(frame, resolver, element.name().0)
+        self.finish(frame, resolver)
     }
 
     /// Whether the next element is the root or a member of it, with which an
@@ -85,19 +85,10 @@ impl Machine {
         self.frames.len() <= 1
     }
 
-    /// The frame of an element opened beneath the open frames.
+    /// The frame of an element opened beneath the open frames. The caller of
+    /// [`Self::start`] and [`Self::empty`] adds the name of the element to an
+    /// error: doing that here would copy every frame.
     fn open(
-        &mut self,
-        resolver: &mut NamespaceResolver,
-        element: &BytesStart<'_>,
-        entities: Option<&Doctype>,
-    ) -> Result<Frame, Error> {
-        self.classify(resolver, element, entities)
-            .map_err(|error| error.about(element.name().0))
-    }
-
-    #[inline]
-    fn classify(
         &mut self,
         resolver: &mut NamespaceResolver,
         element: &BytesStart<'_>,
@@ -223,26 +214,17 @@ impl Machine {
         Ok(base)
     }
 
-    pub(crate) fn end(
-        &mut self,
-        resolver: &mut NamespaceResolver,
-        name: &str,
-    ) -> Result<(), Error> {
+    pub(crate) fn end(&mut self, resolver: &mut NamespaceResolver) -> Result<(), Error> {
         let Some(frame) = self.frames.pop() else {
             return Err(Error::Syntax("unmatched end element"));
         };
-        self.finish(frame, resolver, name)
+        self.finish(frame, resolver)
     }
 
     /// Complete the frame of the element that just ended, which is no
     /// longer stacked.
     #[inline]
-    fn finish(
-        &mut self,
-        frame: Frame,
-        resolver: &mut NamespaceResolver,
-        name: &str,
-    ) -> Result<(), Error> {
+    fn finish(&mut self, frame: Frame, resolver: &mut NamespaceResolver) -> Result<(), Error> {
         let scoped = frame.scoped;
         let event = self.close(frame.kind, AxiomAnnotations::new(frame.annotations));
         self.bases.leave(self.frames.len());
@@ -250,7 +232,7 @@ impl Machine {
             self.element_names.scope_changed();
             resolver.pop();
         }
-        event.map_err(|error| error.about(name))
+        event
     }
 
     /// Emit a completed event; an axiom receives its annotations.

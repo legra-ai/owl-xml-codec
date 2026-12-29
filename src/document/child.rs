@@ -8,7 +8,7 @@ use super::frame::*;
 use super::operands::*;
 use super::property_axiom::*;
 use super::terms::Terms;
-use crate::{Config, Error};
+use crate::{Config, ElementProblem, Error};
 
 impl Kind {
     /// Classify a child element of this frame, without the frame stack.
@@ -319,7 +319,21 @@ impl Kind {
             Kind::Declaration(_) => {
                 return Err(Error::surplus("one entity"));
             }
-            _ => return Err(Error::misplaced("no element here")),
+            Kind::ClassAssertion(..) => {
+                return Err(Error::surplus("one class expression and one individual"));
+            }
+            Kind::Import(_) | Kind::TextValue(..) => {
+                return Err(ElementProblem::WithinText.into());
+            }
+            Kind::Root(_)
+            | Kind::Prefix { .. }
+            | Kind::NamedClass(_)
+            | Kind::Individual(_)
+            | Kind::NamedRange(_)
+            | Kind::AnnotationProperty(_)
+            | Kind::AnnotationValue(_)
+            | Kind::NamedProperty(_)
+            | Kind::Entity(_) => return Err(ElementProblem::WithinEmpty.into()),
         })
     }
 }
