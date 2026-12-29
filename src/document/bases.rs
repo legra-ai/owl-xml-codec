@@ -1,35 +1,82 @@
-//! The `xml:base` scopes of the open elements.
+//! The base IRIs of the open elements, and resolution against them.
 
-use iri_rfc3987::Iri;
+use iri_rfc3987::{Iri, IriRef};
+
+use super::attributes::xml_space;
+use crate::Error;
+
+/// What relative IRIs resolve against, or nothing.
+pub(crate) struct Base(Option<Iri<String>>);
+
+impl Base {
+    /// The IRI that `reference` means here, without the XML white space around
+    /// it. An absolute IRI is kept as it is written, dot segments included:
+    /// OWL compares IRIs by their characters, so another spelling would be
+    /// another entity.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::RelativeIri`] for a relative reference when there is no base.
+    pub(super) fn resolve(&self, reference: &str) -> Result<Iri<String>, Error> {
+        let reference = reference.trim_matches(xml_space);
+        if let Ok(absolute) = Iri::parse(reference) {
+            return Ok(absolute.to_owned());
+        }
+        let parsed =
+            IriRef::parse(reference).map_err(|_| Error::Syntax("invalid IRI reference"))?;
+        let Some(base) = &self.0 else {
+            return Err(Error::RelativeIri {
+                reference: reference.into(),
+            });
+        };
+        parsed
+            .resolve_against(base)
+            .map_err(|_| Error::Syntax("IRI reference could not be resolved"))
+    }
+
+    /// The base that an `xml:base` here gives.
+    pub(super) fn nested(&self, reference: &str) -> Result<Self, Error> {
+        Ok(Self(Some(self.resolve(reference)?)))
+    }
+
+    pub(super) fn iri(&self) -> Option<&Iri<String>> {
+        self.0.as_ref()
+    }
+
+    /// The bytes of the IRI.
+    pub(super) fn len(&self) -> usize {
+        self.0.as_ref().map_or(0, |iri| iri.as_str().len())
+    }
+}
 
 /// The document base and the `xml:base` overrides of open elements.
 ///
 /// Most elements inherit their base, so only an element that declares
 /// `xml:base` stores one; nothing is copied per element.
 pub(super) struct Bases {
-    document: Iri<String>,
+    document: Base,
     // bounded: at most one entry per open element, capped by the nesting
     // depth limit; each entry records the depth of the element declaring it.
-    overrides: Vec<(usize, Iri<String>)>,
+    overrides: Vec<(usize, Base)>,
 }
 
 impl Bases {
-    pub(super) fn new(document: Iri<String>) -> Self {
+    pub(super) fn new(document: Option<Iri<String>>) -> Self {
         Self {
-            document,
+            document: Base(document),
             overrides: Vec::new(),
         }
     }
 
     /// The base in effect for the innermost open element.
-    pub(super) fn current(&self) -> &Iri<String> {
+    pub(super) fn current(&self) -> &Base {
         self.overrides
             .last()
             .map_or(&self.document, |(_, base)| base)
     }
 
     /// Record the `xml:base` of the element opened at `depth`.
-    pub(super) fn enter(&mut self, depth: usize, base: Iri<String>) {
+    pub(super) fn enter(&mut self, depth: usize, base: Base) {
         self.overrides.push((depth, base));
     }
 

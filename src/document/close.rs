@@ -9,7 +9,6 @@ use super::data_range_arity::DataRangeArity;
 use super::frame::*;
 use super::machine::*;
 use super::property_axiom::*;
-use super::terms::resolve;
 use crate::{Error, OntologyEvent};
 
 /// Syntax error for an n-ary range where OWL 2 requires a unary one.
@@ -25,7 +24,7 @@ impl Machine {
                 OntologyEvent::Prefix { name, iri }
             }
             Kind::Import(text) => {
-                let iri = resolve(&text, self.bases.current())?;
+                let iri = self.bases.current().resolve(&text)?;
                 self.terms.text.charge(iri.as_str().len())?;
                 OntologyEvent::Import(iri)
             }

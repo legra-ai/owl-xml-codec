@@ -1,12 +1,11 @@
 //! Direct members of the ontology root element.
 
-use iri_rfc3987::Iri;
 use owl_structural_model::EntityKind;
 
 use super::attributes::*;
+use super::bases::Base;
 use super::frame::*;
 use super::property_axiom::*;
-use super::terms::resolve;
 use crate::{Error, prefix_table::PrefixTable};
 
 impl Phase {
@@ -14,12 +13,12 @@ impl Phase {
     pub(super) fn member(
         local: &str,
         attrs: &mut Attributes<'_>,
-        base: &Iri<String>,
+        base: &Base,
     ) -> Result<(Phase, Kind), Error> {
         Ok(match local {
             "Prefix" => {
                 let name = PrefixTable::label(attrs.required(AttributeName::Name)?.into_owned())?;
-                let iri = resolve(&attrs.required(AttributeName::Iri)?, base)?;
+                let iri = base.resolve(&attrs.required(AttributeName::Iri)?)?;
                 (Phase::Prefix, Kind::Prefix { name, iri })
             }
             "Import" => (Phase::Import, Kind::Import(String::new())),

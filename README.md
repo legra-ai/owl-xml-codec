@@ -92,6 +92,14 @@ awaits the Tokio sink, and `finish` closes the document and flushes the sink.
 Invalid events fail before writing. Sink failures and cancelled writes stop
 the writer and can leave a partial event.
 
+## Relative IRIs
+
+A relative IRI resolves against the nearest `xml:base`, else against the base
+that `Config::new` gets. When that base is not known, use
+`Config::without_base`. A relative IRI is then refused with
+`Error::RelativeIri`, which has the IRI, unless the document sets `xml:base`
+around it.
+
 ## Untrusted input
 
 A document can come from anyone. Whatever it holds, reading it ends in events
