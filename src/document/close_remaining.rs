@@ -2,7 +2,7 @@
 
 use owl_structural_model::{
     Annotation, AnnotationValue, Axiom, AxiomAnnotations, ClassExpression, ObjectPropertyChain,
-    ObjectPropertyExpression, OwlLiteral, SubObjectPropertyExpression,
+    ObjectPropertyExpression, SubObjectPropertyExpression,
 };
 
 use super::attributes::*;
@@ -142,20 +142,7 @@ impl Machine {
                         let name = text.trim_matches(xml_space);
                         AnnotationValue::Iri(self.terms.expand(name, self.bases.current())?)
                     }
-                    TextKind::Literal { datatype, language } => {
-                        let literal = match (datatype, language) {
-                            (Some(datatype), None) => OwlLiteral::typed(text, datatype)
-                                .map_err(|_| Error::Syntax("invalid typed literal metadata"))?,
-                            (None, Some(language)) => OwlLiteral::language_tagged(
-                                text,
-                                rdf_structural_model::LanguageTag::try_new(language)
-                                    .map_err(|_| Error::Syntax("invalid language tag"))?,
-                            ),
-                            (None, None) => OwlLiteral::string(text),
-                            _ => return Err(Error::Syntax("literal metadata conflict")),
-                        };
-                        AnnotationValue::Literal(literal)
-                    }
+                    TextKind::Literal(form) => AnnotationValue::Literal(form.literal(text)?),
                 };
                 match self.frames.last_mut().map(|frame| &mut frame.kind) {
                     Some(

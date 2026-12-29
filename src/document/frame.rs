@@ -7,6 +7,7 @@ use owl_structural_model::{
     Entity, EntityKind, FacetRestriction, Individual, ObjectPropertyExpression, OwlLiteral,
 };
 
+use super::literal_form::LiteralForm;
 use super::property_axiom::*;
 use crate::Error;
 
@@ -138,10 +139,7 @@ pub(super) enum DataRelationAxiom {
 pub(super) enum TextKind {
     Iri,
     AbbreviatedIri,
-    Literal {
-        datatype: Option<Iri<String>>,
-        language: Option<String>,
-    },
+    Literal(LiteralForm),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
