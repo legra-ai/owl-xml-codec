@@ -1,0 +1,8 @@
+<?xml version="1.0"?>
+<Ontology xmlns="http://www.w3.org/2002/07/owl#" xml:base="http://example.com/shop/" ontologyIRI="http://example.com/shop">
+    <Prefix name="ex" IRI="terms#"/>
+    <Prefix name="up" IRI="/terms#"/>
+    <Declaration><Class abbreviatedIRI="ex:Teapot"/></Declaration>
+    <Declaration><Class abbreviatedIRI="up:Teapot"/></Declaration>
+    <AnnotationAssertion><AnnotationProperty IRI="urn:p"/><AbbreviatedIRI>up:Pot</AbbreviatedIRI><AbbreviatedIRI>ex:Pot</AbbreviatedIRI></AnnotationAssertion>
+</Ontology>

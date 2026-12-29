@@ -11,6 +11,7 @@ mod intern_table;
 mod machine;
 mod machine_buffers;
 mod operands;
+mod owl_api;
 mod property_axiom;
 mod root;
 mod terms;

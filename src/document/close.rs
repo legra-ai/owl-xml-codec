@@ -5,11 +5,11 @@ use owl_structural_model::{
     KeyProperties, UnaryDataRange,
 };
 
+use super::attributes::xml_space;
 use super::data_range_arity::DataRangeArity;
 use super::frame::*;
 use super::machine::*;
 use super::property_axiom::*;
-use super::terms::resolve;
 use crate::{Error, OntologyEvent};
 
 /// Syntax error for an n-ary range where OWL 2 requires a unary one.
@@ -25,7 +25,11 @@ impl Machine {
                 OntologyEvent::Prefix { name, iri }
             }
             Kind::Import(text) => {
-                let iri = resolve(&text, self.bases.current())?;
+                let base = self.bases.current();
+                let iri = base.resolve(&text)?;
+                if let Some(owl_api) = &mut self.terms.owl_api {
+                    owl_api.joined(text.trim_matches(xml_space), base, &iri);
+                }
                 self.terms.text.charge(iri.as_str().len())?;
                 OntologyEvent::Import(iri)
             }

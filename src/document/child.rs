@@ -1,9 +1,9 @@
 //! Classification of child elements beneath an open frame.
 
-use iri_rfc3987::Iri;
 use owl_structural_model::{Entity, EntityKind};
 
 use super::attributes::*;
+use super::bases::Base;
 use super::frame::*;
 use super::operands::*;
 use super::property_axiom::*;
@@ -16,7 +16,7 @@ impl Kind {
         &mut self,
         local: &str,
         attrs: &mut Attributes<'_>,
-        base: &Iri<String>,
+        base: &Base,
         terms: &mut Terms,
         config: &Config,
     ) -> Result<Kind, Error> {
@@ -30,7 +30,9 @@ impl Kind {
                     "AnnotationProperty" => EntityKind::AnnotationProperty,
                     "NamedIndividual" => EntityKind::NamedIndividual,
                     "Datatype" => EntityKind::Datatype,
-                    _ => return Err(Error::Unsupported("declaration operand")),
+                    other => {
+                        return Err(Error::unsupported_element(other, "an entity to declare"));
+                    }
                 };
                 let iri = terms.entity_iri(attrs, base)?;
                 Kind::Entity(Entity::new(kind, iri))
@@ -127,7 +129,7 @@ impl Kind {
             )),
             Kind::DatatypeRestriction(Some(_), _) if local == "FacetRestriction" => {
                 Kind::FacetRestriction(
-                    terms.resolve(&attrs.required(AttributeName::Facet)?, base)?,
+                    terms.resolve_kept(&attrs.required(AttributeName::Facet)?, base)?,
                     None,
                 )
             }

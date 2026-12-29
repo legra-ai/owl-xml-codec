@@ -300,6 +300,26 @@ async fn nested_bases_cannot_grow_without_end() {
     ));
 }
 
+/// A fragment plays no part in the base, but it is kept with it.
+#[tokio::test]
+async fn the_fragment_of_a_base_counts_for_its_limits() {
+    let part = "x".repeat(30_000);
+    let root = OPEN.strip_suffix('>').unwrap();
+    let long = format!(
+        "<!DOCTYPE Ontology [<!ENTITY e \"{part}\">]>{root} xml:base=\"urn:a#&e;&e;&e;\"/>"
+    );
+    assert!(matches!(
+        error(&long, config()).await,
+        Error::EventLimit { limit: 65_536 }
+    ));
+    let step = format!("<ObjectComplementOf xml:base=\"urn:a#{part}\">");
+    let nested = format!("{OPEN}<SubClassOf>{}", step.repeat(10));
+    assert!(matches!(
+        error(&nested, config().with_axiom_text_limit(size(200_000))).await,
+        Error::AxiomTextLimit { limit: 200_000 }
+    ));
+}
+
 const SAMPLE: &str = "<?xml version=\"1.0\"?>\n<!DOCTYPE Ontology [<!ENTITY e \"urn:e\">]>\n\
     <Ontology xmlns=\"http://www.w3.org/2002/07/owl#\" xml:base=\"http://example.org/\" \
     ontologyIRI=\"o\"><Prefix name=\"p\" IRI=\"&e;:\"/><Import>i&amp;j</Import>\

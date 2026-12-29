@@ -83,7 +83,7 @@ async fn rejects_under_arity_and_wrong_operand_elements() {
         let result = read_all(source.as_bytes(), &config()).await;
         assert!(
             if wrong_element {
-                matches!(result, Err(Error::Unsupported(_)))
+                matches!(result, Err(Error::UnsupportedElement { .. }))
             } else {
                 matches!(result, Err(Error::Syntax(_)))
             },

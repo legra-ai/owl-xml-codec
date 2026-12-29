@@ -39,6 +39,8 @@ pub struct OwlXmlWriter<W> {
     layout: Option<Layout>,
     /// The members of the ontology are indented, with their comments.
     is_indented: bool,
+    has_plain_strings: bool,
+    plain_strings: u64,
     stopped: bool,
     blank_scope: Option<Iri<String>>,
     // bounded: one encoded event, capped by `WriteLimits::event_bytes`;
@@ -58,6 +60,8 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
             space: Space::Empty,
             layout: None,
             is_indented: false,
+            has_plain_strings: false,
+            plain_strings: 0,
             stopped: false,
             blank_scope: None,
             buffer: Vec::new(),
@@ -94,6 +98,27 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
         self
     }
 
+    /// Write an `xsd:string` as `<Literal>teapot</Literal>`, without
+    /// `datatypeIRI`, as the OWL API, Protégé and ROBOT do.
+    ///
+    /// This is a choice because OWL 2 calls such a literal an
+    /// `rdf:PlainLiteral` without a language. That is the same text, but not
+    /// structurally the same literal. [`OwlXmlReader`](crate::OwlXmlReader)
+    /// and version 5 of the OWL API read it as an `xsd:string`, as RDF 1.1
+    /// has it. [`Self::plain_strings`] tells how many there were.
+    #[must_use]
+    pub const fn with_plain_strings(mut self) -> Self {
+        self.has_plain_strings = true;
+        self
+    }
+
+    /// The literals that were written without their datatype `xsd:string`.
+    /// None without [`Self::with_plain_strings`].
+    #[must_use]
+    pub const fn plain_strings(&self) -> u64 {
+        self.plain_strings
+    }
+
     /// Validate and write one event, awaiting the sink before returning.
     pub async fn write_event(&mut self, event: &OntologyEvent) -> Result<(), WriteError> {
         self.write_commented(event, EventComments::default()).await
@@ -109,6 +134,7 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
         comments: EventComments<'_>,
     ) -> Result<(), WriteError> {
         self.check_stopped()?;
+        let plain_strings = self.plain_strings;
         let (bytes, encoded) = self.encode_event(event, comments);
         let delivered = match encoded {
             Ok(next) => self.deliver(&bytes, false).await.map(|()| next),
@@ -116,7 +142,13 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
         };
         let space = Space::after(&bytes);
         self.buffer = bytes;
-        let next = delivered?;
+        let next = match delivered {
+            Ok(next) => next,
+            Err(error) => {
+                self.plain_strings = plain_strings;
+                return Err(error);
+            }
+        };
         if let OntologyEvent::Prefix { name, iri } = event {
             self.prefixes.declare(name.clone(), iri.clone())?;
         }
@@ -212,12 +244,18 @@ impl<W: AsyncWrite + Unpin> OwlXmlWriter<W> {
             blank_scope: self.blank_scope.take(),
             prefixes: &mut self.prefixes,
             characters: &mut self.characters,
+            has_plain_strings: self.has_plain_strings,
+            plain_strings: 0,
         };
         output.bytes.clear();
         let encoded = encode(&mut output, &self.stage);
         let Encoder {
-            bytes, blank_scope, ..
+            bytes,
+            blank_scope,
+            plain_strings,
+            ..
         } = output;
+        self.plain_strings += plain_strings;
         // Only an event that is written may fix the blank-node scope.
         self.blank_scope = blank_scope.filter(|_| had_scope || encoded.is_ok());
         (bytes, encoded)

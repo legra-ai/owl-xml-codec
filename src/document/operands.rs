@@ -4,6 +4,7 @@ use iri_rfc3987::Iri;
 use owl_structural_model::{AnnotationValue, BlankNodeId, Cardinality, Individual};
 
 use super::attributes::*;
+use super::bases::Base;
 use super::frame::*;
 use super::terms::Terms;
 use crate::{Error, prefix_table::NcName};
@@ -11,7 +12,7 @@ use crate::{Error, prefix_table::NcName};
 pub(super) fn class_expression(
     tag: &str,
     attrs: &mut Attributes<'_>,
-    base: &Iri<String>,
+    base: &Base,
     terms: &mut Terms,
 ) -> Result<Kind, Error> {
     match tag {
@@ -70,7 +71,7 @@ pub(super) fn class_expression(
                 })
             }
         }
-        _ => Err(Error::Unsupported("class expression")),
+        other => Err(Error::unsupported_element(other, "a class expression")),
     }
 }
 
@@ -90,7 +91,7 @@ fn cardinality_attribute(raw: &str) -> Result<Cardinality, Error> {
 pub(super) fn data_range_frame(
     tag: &str,
     attrs: &mut Attributes<'_>,
-    base: &Iri<String>,
+    base: &Base,
     terms: &mut Terms,
 ) -> Result<Kind, Error> {
     match tag {
@@ -110,7 +111,7 @@ pub(super) fn data_range_frame(
 pub(super) fn individual_frame(
     tag: &str,
     attrs: &mut Attributes<'_>,
-    base: &Iri<String>,
+    base: &Base,
     terms: &mut Terms,
     scope: Option<&Iri<String>>,
 ) -> Result<Kind, Error> {
@@ -145,7 +146,7 @@ fn scoped_blank(
 pub(super) fn annotation_value_frame(
     tag: &str,
     attrs: &mut Attributes<'_>,
-    base: &Iri<String>,
+    base: &Base,
     terms: &mut Terms,
     blank_node_scope: Option<&Iri<String>>,
 ) -> Result<Kind, Error> {
@@ -163,7 +164,7 @@ pub(super) fn annotation_value_frame(
 pub(super) fn property_expression(
     tag: &str,
     attrs: &mut Attributes<'_>,
-    base: &Iri<String>,
+    base: &Base,
     terms: &mut Terms,
 ) -> Result<Kind, Error> {
     match tag {

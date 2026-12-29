@@ -11,6 +11,7 @@ mod budget;
 mod buffers;
 mod commented;
 mod document;
+mod element_name;
 mod event_input;
 mod indent;
 mod next_event;
@@ -21,18 +22,19 @@ mod text_budget;
 mod writer;
 
 pub use buffers::ReaderBuffers;
+pub use element_name::ElementName;
 pub use memory_budget::reader::{MemoryBudget, MemoryBudgetError};
 pub use owl_structural_model::{Comment, CommentPlace, EventComments, EventNumber, Occurrences};
 pub use prefix_table::PrefixDeclarationError;
 pub use rdf_structural_model::DocumentPosition;
-pub use reader::OwlXmlReader;
+pub use reader::{IriReadings, OwlXmlReader};
 pub use writer::{OwlXmlWriter, WriteError, WriteLimits};
 pub use xml_input::{CharacterEncoding, EncodingError};
 
 /// Initial document base and independent input and state budgets.
 #[derive(Clone, Debug)]
 pub struct Config {
-    pub(crate) base: Iri<String>,
+    pub(crate) base: Option<Iri<String>>,
     pub(crate) max_bytes: usize,
     pub(crate) max_event_bytes: usize,
     pub(crate) max_prefixes: usize,
@@ -69,8 +71,22 @@ impl Config {
     /// Default nesting of open elements, and of what the writer accepts.
     pub(crate) const DEFAULT_DEPTH: usize = 64;
 
+    /// Read a document whose relative IRIs resolve against `base` until the
+    /// document sets another with `xml:base`.
+    ///
     /// The default state budgets allow 1 MiB per XML event and 1024 prefixes.
     pub const fn new(base: Iri<String>, max_bytes: NonZeroUsize) -> Self {
+        Self::with_optional_base(Some(base), max_bytes)
+    }
+
+    /// Read a document whose base IRI is not known. A relative IRI outside
+    /// the elements where the document sets `xml:base` is refused with
+    /// [`Error::RelativeIri`]. The budgets are those of [`Config::new`].
+    pub const fn without_base(max_bytes: NonZeroUsize) -> Self {
+        Self::with_optional_base(None, max_bytes)
+    }
+
+    const fn with_optional_base(base: Option<Iri<String>>, max_bytes: NonZeroUsize) -> Self {
         Self {
             base,
             max_bytes: max_bytes.get(),
@@ -265,8 +281,28 @@ pub enum Error {
     CommentLimit { limit: usize },
     #[error("the configured blank-node scope exceeds the {limit}-byte event budget")]
     BlankNodeScopeLimit { limit: usize },
+    /// A valid relative IRI where no base is in force. Give one to
+    /// [`Config::new`] or set `xml:base` in the document.
+    #[error("relative IRI <{reference}> without a base")]
+    RelativeIri {
+        /// The IRI as the document has it, with its entities expanded.
+        reference: Box<str>,
+    },
+    /// The OWL API reads this IRI as another one, and the receiver of
+    /// [`OwlXmlReader::with_owl_api_readings`] chose to stop.
+    #[error("{0}")]
+    IriReadings(Box<IriReadings>),
     #[error("invalid OWL/XML: {0}")]
     Syntax(&'static str),
+    /// An element in the namespace of OWL that is not one of OWL 2 at this
+    /// place. A rule of SWRL is `DLSafeRule`.
+    #[error("unsupported OWL/XML element <{name}>: not {expected}")]
+    UnsupportedElement {
+        /// The element.
+        name: ElementName,
+        /// What can stand there: `an ontology member`, for example.
+        expected: &'static str,
+    },
     #[error("unsupported OWL/XML construct: {0}")]
     Unsupported(&'static str),
     #[error("a pending read was cancelled after consuming input; the reader cannot resume")]
@@ -276,6 +312,13 @@ pub enum Error {
 }
 
 impl Error {
+    pub(crate) fn unsupported_element(name: &str, expected: &'static str) -> Self {
+        Self::UnsupportedElement {
+            name: ElementName::new(name),
+            expected,
+        }
+    }
+
     /// Whether the error is about the document as a whole: its encoding is not
     /// one that can be read, however much of it was read to see that.
     pub(crate) const fn is_at_start(&self) -> bool {

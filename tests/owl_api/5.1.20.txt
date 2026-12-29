@@ -1,0 +1,95 @@
+== base-hash.owx
+Declaration(Class(<http://example.com/shop##Teapot>))
+Declaration(Class(<http://example.com/shop#../Teapot>))
+Declaration(Class(<http://example.com/shop#./Teapot>))
+Declaration(Class(<http://example.com/shop#//other.example/Teapot>))
+Declaration(Class(<http://example.com/shop#/Teapot>))
+Declaration(Class(<http://example.com/shop#>))
+Declaration(Class(<http://example.com/shop#?q=1>))
+Declaration(Class(<http://example.com/shop#Teapot>))
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+== base-host.owx
+Declaration(Class(<http://example.com#Teapot>))
+Declaration(Class(<http://example.com../Teapot>))
+Declaration(Class(<http://example.com./Teapot>))
+Declaration(Class(<http://example.com//other.example/Teapot>))
+Declaration(Class(<http://example.com/Teapot>))
+Declaration(Class(<http://example.com>))
+Declaration(Class(<http://example.com?q=1>))
+Declaration(Class(<http://example.comTeapot>))
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+== base-plain.owx
+Declaration(Class(<http://example.com/shop#Teapot>))
+Declaration(Class(<http://example.com/shop../Teapot>))
+Declaration(Class(<http://example.com/shop./Teapot>))
+Declaration(Class(<http://example.com/shop//other.example/Teapot>))
+Declaration(Class(<http://example.com/shop/Teapot>))
+Declaration(Class(<http://example.com/shop>))
+Declaration(Class(<http://example.com/shop?q=1>))
+Declaration(Class(<http://example.com/shopTeapot>))
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+== base-query.owx
+Declaration(Class(<http://example.com/shop?v=1#Teapot>))
+Declaration(Class(<http://example.com/shop?v=1../Teapot>))
+Declaration(Class(<http://example.com/shop?v=1./Teapot>))
+Declaration(Class(<http://example.com/shop?v=1//other.example/Teapot>))
+Declaration(Class(<http://example.com/shop?v=1/Teapot>))
+Declaration(Class(<http://example.com/shop?v=1>))
+Declaration(Class(<http://example.com/shop?v=1?q=1>))
+Declaration(Class(<http://example.com/shop?v=1Teapot>))
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+== base-slash.owx
+Declaration(Class(<http://example.com/shop/#Teapot>))
+Declaration(Class(<http://example.com/shop/../Teapot>))
+Declaration(Class(<http://example.com/shop/./Teapot>))
+Declaration(Class(<http://example.com/shop///other.example/Teapot>))
+Declaration(Class(<http://example.com/shop//Teapot>))
+Declaration(Class(<http://example.com/shop/>))
+Declaration(Class(<http://example.com/shop/?q=1>))
+Declaration(Class(<http://example.com/shop/Teapot>))
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+== base-urn.owx
+Declaration(Class(<urn:shop:#Teapot>))
+Declaration(Class(<urn:shop:>))
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+== import.owx
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+Import <http://example.com/shop/other>
+== nested-base.owx
+Declaration(Class(</c#Cup>))
+Declaration(Class(<http://example.com/a#Teapot>))
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+== ontology-iri.owx
+Declaration(Class(<http://example.com/shop/Teapot>))
+ID OntologyID(OntologyIRI(<ontology>) VersionIRI(<1.0>))
+== prefix.owx
+AnnotationAssertion(<urn:p> <http://example.com/shop//terms#Pot> <http://example.com/shop/terms#Pot>)
+Declaration(Class(<http://example.com/shop//terms#Teapot>))
+Declaration(Class(<http://example.com/shop/terms#Teapot>))
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+Prefix ex:=<terms#>
+Prefix up:=</terms#>
+== values.owx
+AnnotationAssertion(<http://example.com/shop/p> <http://example.com/shop/Teapot> <http://example.com/shop/link>)
+AnnotationAssertion(<urn:p> <urn:x> "x"^^<http://example.com/shop/type>)
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+== written-dash.owx
+AnnotationAssertion(rdfs:label <http://example.com/shop-Teapot> "teapot"^^xsd:string)
+Declaration(Class(<http://example.com/shop-Teapot>))
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+== written-ends-in-hash.owx
+AnnotationAssertion(rdfs:label <http://example.com/shop#Teapot> "teapot"^^xsd:string)
+Declaration(Class(<http://example.com/shop#Teapot>))
+ID OntologyID(OntologyIRI(<http://example.com/shop#>) VersionIRI(<null>))
+== written-ends-in-slash.owx
+AnnotationAssertion(rdfs:label <http://example.com/shop/Teapot> "teapot"^^xsd:string)
+Declaration(Class(<http://example.com/shop/Teapot>))
+ID OntologyID(OntologyIRI(<http://example.com/shop/>) VersionIRI(<null>))
+== written-hash.owx
+AnnotationAssertion(rdfs:label <http://example.com/shop#Teapot> "teapot"^^xsd:string)
+Declaration(Class(<http://example.com/shop#Teapot>))
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+== written-slash.owx
+AnnotationAssertion(rdfs:label <http://example.com/shop/Teapot> "teapot"^^xsd:string)
+Declaration(Class(<http://example.com/shop/Teapot>))
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))

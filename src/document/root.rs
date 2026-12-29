@@ -1,12 +1,12 @@
 //! Direct members of the ontology root element.
 
-use iri_rfc3987::Iri;
 use owl_structural_model::EntityKind;
 
 use super::attributes::*;
+use super::bases::Base;
 use super::frame::*;
 use super::property_axiom::*;
-use super::terms::resolve;
+use super::terms::Terms;
 use crate::{Error, prefix_table::PrefixTable};
 
 impl Phase {
@@ -14,12 +14,17 @@ impl Phase {
     pub(super) fn member(
         local: &str,
         attrs: &mut Attributes<'_>,
-        base: &Iri<String>,
+        base: &Base,
+        terms: &mut Terms,
     ) -> Result<(Phase, Kind), Error> {
         Ok(match local {
             "Prefix" => {
                 let name = PrefixTable::label(attrs.required(AttributeName::Name)?.into_owned())?;
-                let iri = resolve(&attrs.required(AttributeName::Iri)?, base)?;
+                let written = attrs.required(AttributeName::Iri)?;
+                let iri = base.resolve(&written)?;
+                if let Some(owl_api) = &mut terms.owl_api {
+                    owl_api.namespace(name.as_str(), written.trim_matches(xml_space), &iri);
+                }
                 (Phase::Prefix, Kind::Prefix { name, iri })
             }
             "Import" => (Phase::Import, Kind::Import(String::new())),
@@ -93,7 +98,7 @@ impl Phase {
                 Phase::Axiom,
                 ClassAxiom::new_frame(member)
                     .or_else(|| PropertyAxiom::new_frame(member))
-                    .ok_or(Error::Unsupported("ontology member"))?,
+                    .ok_or_else(|| Error::unsupported_element(member, "an ontology member"))?,
             ),
         })
     }
