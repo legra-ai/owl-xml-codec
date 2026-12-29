@@ -394,6 +394,18 @@ its elements mirror the structural specification, where `"teapot"@en` stands for
 An empty `xml:lang` means that there is no language, as in
 [XML](https://www.w3.org/TR/xml/#sec-lang-tag).
 
+## Restrictions that name everything
+
+A cardinality of `owl:Thing` or `rdfs:Literal` is written without that last operand:
+
+```xml
+<ObjectMinCardinality cardinality="1"><ObjectProperty IRI="#hasPart"/></ObjectMinCardinality>
+```
+
+OWL 2 says that a missing operand means just that, so both forms are the same axiom and give
+the same event. A document with an explicit `owl:Thing` there loses it when it is read and
+written again. The OWL API leaves it out too.
+
 ## Long axioms
 
 The writer puts each axiom on one line, at the left edge.

@@ -1,6 +1,6 @@
 //! Class expression encoding.
 
-use owl_structural_model::{ClassExpression, DataRange, EntityKind};
+use owl_structural_model::{BuiltInEntity, ClassExpression, DataRange, EntityKind, VocabularyTerm};
 
 use super::encoder::Encoder;
 use super::limits::WriteError;
@@ -29,9 +29,17 @@ impl Encoder<'_> {
         self.close(expression.kind().functional_syntax_production())
     }
 
-    /// The class expressions that end an expression.
+    /// The class expressions that end an expression. A cardinality of
+    /// `owl:Thing` has none, because that is what none means.
     fn class_operands(expression: &ClassExpression) -> &[ClassExpression] {
         match expression {
+            ClassExpression::ObjectMinCardinality { filler, .. }
+            | ClassExpression::ObjectMaxCardinality { filler, .. }
+            | ClassExpression::ObjectExactCardinality { filler, .. }
+                if filler.is_thing() =>
+            {
+                &[]
+            }
             ClassExpression::ObjectIntersectionOf(operands)
             | ClassExpression::ObjectUnionOf(operands) => operands.as_slice(),
             ClassExpression::ObjectComplementOf(operand)
@@ -54,14 +62,21 @@ impl Encoder<'_> {
         }
     }
 
-    /// The data range that ends an expression.
+    /// The data range that ends an expression. A cardinality of
+    /// `rdfs:Literal` has none, because that is what none means.
     fn range_operand(expression: &ClassExpression) -> Option<&DataRange> {
         match expression {
             ClassExpression::DataSomeValuesFrom { range, .. }
             | ClassExpression::DataAllValuesFrom { range, .. } => Some(range),
             ClassExpression::DataMinCardinality { range, .. }
             | ClassExpression::DataMaxCardinality { range, .. }
-            | ClassExpression::DataExactCardinality { range, .. } => Some(range),
+            | ClassExpression::DataExactCardinality { range, .. } => {
+                let range = range.as_data_range();
+                match range {
+                    DataRange::Datatype(iri) if BuiltInEntity::Literal.names(iri) => None,
+                    _ => Some(range),
+                }
+            }
             _ => None,
         }
     }

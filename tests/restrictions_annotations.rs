@@ -227,6 +227,57 @@ async fn object_cardinalities_preserve_values_and_default_filler() {
     assert_eq!(decoded(&output).await.unwrap()[1], expected);
 }
 
+/// "If CE is missing, it is taken to be owl:Thing" (OWL 2, 8.3), and "if DR is
+/// not present, it is taken to be rdfs:Literal" (8.5). The model does not tell
+/// which form a document had, and the OWL API writes the short one.
+#[tokio::test]
+async fn a_cardinality_of_everything_is_written_without_its_last_operand() {
+    let written = async |kind: &str, bound: &str, last: &str| {
+        let xml = format!(
+            "<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\"><SubClassOf>\
+             <Class IRI=\"urn:A\"/><{kind}{bound} cardinality=\"1\"><{kind}Property \
+             IRI=\"urn:p\"/>{last}</{kind}{bound}></SubClassOf></Ontology>"
+        );
+        let xml = xml.replace(bound, &format!("{bound}Cardinality"));
+        let events = decoded(xml.as_bytes()).await.unwrap();
+        let limits = WriteLimits {
+            event_bytes: NonZeroUsize::new(4096).unwrap(),
+            prefixes: 0,
+        };
+        let mut writer = OwlXmlWriter::new(Vec::new(), limits);
+        for event in &events {
+            writer.write_event(event).await.unwrap();
+        }
+        writer.finish().await.unwrap();
+        let output = writer.into_inner();
+        assert_eq!(decoded(&output).await.unwrap(), events);
+        (events, String::from_utf8(output).unwrap())
+    };
+    for (kind, all, other) in [
+        (
+            "Object",
+            "<Class IRI=\"http://www.w3.org/2002/07/owl#Thing\"/>",
+            "<Class IRI=\"urn:B\"/>",
+        ),
+        (
+            "Data",
+            "<Datatype IRI=\"http://www.w3.org/2000/01/rdf-schema#Literal\"/>",
+            "<Datatype IRI=\"urn:D\"/>",
+        ),
+    ] {
+        for bound in ["Min", "Max", "Exact"] {
+            let (axiom, short) = written(kind, bound, "").await;
+            assert!(short.contains("Property IRI=\"urn:p\"/></"), "{short}");
+            let (explicit, output) = written(kind, bound, all).await;
+            assert_eq!(explicit, axiom);
+            assert_eq!(output, short);
+            let (another, qualified) = written(kind, bound, other).await;
+            assert_ne!(another, axiom);
+            assert!(qualified.contains(other), "{qualified}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn rejects_invalid_cardinality_and_operand_order() {
     for restriction in [
@@ -427,11 +478,6 @@ async fn data_cardinalities_round_trip_defaults_and_nested_ranges() {
     writer.write_event(&expected).await.unwrap();
     writer.finish().await.unwrap();
     let output = writer.into_inner();
-    assert!(
-        str::from_utf8(&output)
-            .unwrap()
-            .contains(r#"<Datatype IRI="http://www.w3.org/2000/01/rdf-schema#Literal"/>"#)
-    );
     assert_eq!(decoded(&output).await.unwrap()[1], expected);
 }
 
