@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<Ontology xmlns="http://www.w3.org/2002/07/owl#" xml:base="http://example.com/shop?v=1" ontologyIRI="http://example.com/shop">
+    <Declaration><Class IRI="#Teapot"/></Declaration>
+    <Declaration><Class IRI="Teapot"/></Declaration>
+    <Declaration><Class IRI="/Teapot"/></Declaration>
+    <Declaration><Class IRI="../Teapot"/></Declaration>
+    <Declaration><Class IRI="./Teapot"/></Declaration>
+    <Declaration><Class IRI="//other.example/Teapot"/></Declaration>
+    <Declaration><Class IRI="?q=1"/></Declaration>
+    <Declaration><Class IRI=""/></Declaration>
+</Ontology>

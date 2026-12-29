@@ -7,6 +7,7 @@ use super::attributes::{AttributeName, Attributes, xml_space};
 use super::bases::Base;
 use super::frame::{Kind, TextKind};
 use super::intern_table::InternTable;
+use super::owl_api::OwlApi;
 use crate::{Config, Error, prefix_table::PrefixTable, text_budget::TextBudget};
 
 /// What [`Terms`] hands to the next document.
@@ -36,6 +37,8 @@ pub(crate) struct Terms {
     limit: usize,
     /// The text made so far.
     pub(crate) text: TextBudget,
+    /// Compares IRIs with the reading of the OWL API, if the caller asks.
+    pub(crate) owl_api: Option<OwlApi>,
 }
 
 impl Terms {
@@ -60,6 +63,7 @@ impl Terms {
             reference_base,
             limit,
             text: TextBudget::new(config.max_axiom_text),
+            owl_api: None,
         }
     }
 
@@ -77,19 +81,23 @@ impl Terms {
         }
     }
 
-    /// Expand an `abbreviatedIRI` value.
-    pub(super) fn expand(&mut self, abbreviated: &str) -> Result<Iri<String>, Error> {
+    /// Expand an `abbreviatedIRI` value. The base is only for the OWL API.
+    pub(super) fn expand(&mut self, abbreviated: &str, base: &Base) -> Result<Iri<String>, Error> {
         if self.earlier.is_some() {
             self.keep_shared_prefixes();
         }
         let prefixes = &self.prefixes;
-        self.abbreviated.get_or_try_insert(
+        let iri = self.abbreviated.get_or_try_insert(
             abbreviated,
             &self.references,
             self.limit,
             &mut self.text,
             || prefixes.expand(abbreviated).map_err(Error::AbbreviatedIri),
-        )
+        )?;
+        if let Some(owl_api) = &mut self.owl_api {
+            owl_api.name(abbreviated, base, &iri);
+        }
+        Ok(iri)
     }
 
     /// Forget the earlier document's expansions, except under prefixes that
@@ -112,13 +120,26 @@ impl Terms {
             self.references.clear();
             self.reference_base = base.iri().cloned();
         }
-        self.references.get_or_try_insert(
+        let iri = self.references.get_or_try_insert(
             reference,
             &self.abbreviated,
             self.limit,
             &mut self.text,
             || base.resolve(reference),
-        )
+        )?;
+        if let Some(owl_api) = &mut self.owl_api {
+            owl_api.joined(reference, base, &iri);
+        }
+        Ok(iri)
+    }
+
+    /// Resolve an IRI that the OWL API does not join to the base.
+    pub(super) fn resolve_kept(&mut self, value: &str, base: &Base) -> Result<Iri<String>, Error> {
+        let iri = base.resolve(value)?;
+        if let Some(owl_api) = &mut self.owl_api {
+            owl_api.kept(value.trim_matches(xml_space), &iri);
+        }
+        Ok(iri)
     }
 
     /// The IRI of an entity element: its `IRI` or `abbreviatedIRI`.
@@ -132,7 +153,7 @@ impl Terms {
             attrs.remove(AttributeName::AbbreviatedIri),
         ) {
             (Some(reference), None) => self.resolve(&reference, base),
-            (None, Some(abbreviated)) => self.expand(&abbreviated),
+            (None, Some(abbreviated)) => self.expand(&abbreviated, base),
             _ => Err(Error::Syntax(
                 "exactly one of IRI or abbreviatedIRI is required",
             )),

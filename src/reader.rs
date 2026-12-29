@@ -2,8 +2,10 @@
 
 mod doctype_notes;
 mod encoding;
+mod owl_api_readings;
 mod position;
 
+use owl_api_readings::OnIriReadings;
 use owl_structural_model::{CommentTrack, EventRole};
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
@@ -17,6 +19,8 @@ use crate::document::{Machine, check_text};
 use crate::event_input::EventInput;
 use crate::indent::Indent;
 use crate::{Config, Error, Occurrences, OntologyEvent};
+
+pub use owl_api_readings::IriReadings;
 
 type Source<R> = Reader<EventInput<R>>;
 
@@ -71,6 +75,8 @@ pub struct OwlXmlReader<R> {
     indent: Indent,
     pub(crate) instructions: Occurrences,
     pub(crate) doctype_comments: Occurrences,
+    /// Receives the IRIs that the OWL API reads in its own way.
+    on_readings: Option<OnIriReadings>,
     state: State,
     /// Whether an ontology event was returned.
     has_event: bool,
@@ -109,6 +115,7 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
             indent: Indent::default(),
             instructions: Occurrences::default(),
             doctype_comments: Occurrences::default(),
+            on_readings: None,
             state: State::Fresh,
             has_event: false,
             failed_at: None,
@@ -392,6 +399,6 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
             }
             Event::Eof => return Err(Error::Syntax("missing or incomplete Ontology root")),
         }
-        Ok(())
+        self.report_readings()
     }
 }

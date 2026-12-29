@@ -127,7 +127,7 @@ impl Kind {
             )),
             Kind::DatatypeRestriction(Some(_), _) if local == "FacetRestriction" => {
                 Kind::FacetRestriction(
-                    terms.resolve(&attrs.required(AttributeName::Facet)?, base)?,
+                    terms.resolve_kept(&attrs.required(AttributeName::Facet)?, base)?,
                     None,
                 )
             }

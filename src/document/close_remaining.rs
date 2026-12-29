@@ -139,7 +139,8 @@ impl Machine {
                         AnnotationValue::Iri(self.terms.resolve(&text, self.bases.current())?)
                     }
                     TextKind::AbbreviatedIri => {
-                        AnnotationValue::Iri(self.terms.expand(text.trim_matches(xml_space))?)
+                        let name = text.trim_matches(xml_space);
+                        AnnotationValue::Iri(self.terms.expand(name, self.bases.current())?)
                     }
                     TextKind::Literal { datatype, language } => {
                         let literal = match (datatype, language) {

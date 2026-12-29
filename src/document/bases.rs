@@ -6,7 +6,11 @@ use super::attributes::xml_space;
 use crate::Error;
 
 /// What relative IRIs resolve against, or nothing.
-pub(crate) struct Base(Option<Iri<String>>);
+pub(crate) struct Base {
+    iri: Option<Iri<String>>,
+    /// The IRI as the document has it, which can be relative itself.
+    written: Box<str>,
+}
 
 impl Base {
     /// A fragment of the base plays no part (RFC 3986, section 5.1). Many files
@@ -34,7 +38,7 @@ impl Base {
         }
         let parsed =
             IriRef::parse(reference).map_err(|_| Error::Syntax("invalid IRI reference"))?;
-        let Some(base) = &self.0 else {
+        let Some(base) = &self.iri else {
             return Err(Error::RelativeIri {
                 reference: reference.into(),
             });
@@ -47,16 +51,29 @@ impl Base {
     /// The base that an `xml:base` here gives.
     pub(super) fn nested(&self, reference: &str) -> Result<Self, Error> {
         let iri = self.resolve(reference)?;
-        Ok(Self(Some(Self::without_fragment(iri))))
+        Ok(Self {
+            iri: Some(Self::without_fragment(iri)),
+            written: reference.trim_matches(xml_space).into(),
+        })
     }
 
     pub(super) fn iri(&self) -> Option<&Iri<String>> {
-        self.0.as_ref()
+        self.iri.as_ref()
     }
 
-    /// The bytes of the IRI.
-    pub(super) fn len(&self) -> usize {
-        self.0.as_ref().map_or(0, |iri| iri.as_str().len())
+    pub(super) fn written(&self) -> &str {
+        &self.written
+    }
+
+    /// The bytes of the IRI. The text in the document cannot be longer than
+    /// an event, but nested relative ones can make an IRI that is.
+    pub(super) fn iri_bytes(&self) -> usize {
+        self.iri.as_ref().map_or(0, |iri| iri.as_str().len())
+    }
+
+    /// All bytes that this keeps, also those of a fragment.
+    pub(super) fn bytes(&self) -> usize {
+        self.iri_bytes() + self.written.len()
     }
 }
 
@@ -65,6 +82,7 @@ impl Base {
 /// Most elements inherit their base, so only an element that declares
 /// `xml:base` stores one; nothing is copied per element.
 pub(super) struct Bases {
+    /// From the caller, who chooses its size, so no limit counts it.
     document: Base,
     // bounded: at most one entry per open element, capped by the nesting
     // depth limit; each entry records the depth of the element declaring it.
@@ -74,7 +92,10 @@ pub(super) struct Bases {
 impl Bases {
     pub(super) fn new(document: Option<Iri<String>>) -> Self {
         Self {
-            document: Base(document.map(Base::without_fragment)),
+            document: Base {
+                written: document.as_ref().map_or("", |iri| iri.as_str()).into(),
+                iri: document.map(Base::without_fragment),
+            },
             overrides: Vec::new(),
         }
     }

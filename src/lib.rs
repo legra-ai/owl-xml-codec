@@ -25,7 +25,7 @@ pub use memory_budget::reader::{MemoryBudget, MemoryBudgetError};
 pub use owl_structural_model::{Comment, CommentPlace, EventComments, EventNumber, Occurrences};
 pub use prefix_table::PrefixDeclarationError;
 pub use rdf_structural_model::DocumentPosition;
-pub use reader::OwlXmlReader;
+pub use reader::{IriReadings, OwlXmlReader};
 pub use writer::{OwlXmlWriter, WriteError, WriteLimits};
 pub use xml_input::{CharacterEncoding, EncodingError};
 
@@ -286,6 +286,10 @@ pub enum Error {
         /// The IRI as the document has it, with its entities expanded.
         reference: Box<str>,
     },
+    /// The OWL API reads this IRI as another one, and the receiver of
+    /// [`OwlXmlReader::with_owl_api_readings`] chose to stop.
+    #[error("{0}")]
+    IriReadings(Box<IriReadings>),
     #[error("invalid OWL/XML: {0}")]
     Syntax(&'static str),
     #[error("unsupported OWL/XML construct: {0}")]

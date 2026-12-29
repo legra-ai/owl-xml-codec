@@ -156,11 +156,11 @@ impl Machine {
                     attrs.remove(AttributeName::XsiSchemaLocation);
                     let ontology = attrs
                         .remove(AttributeName::OntologyIri)
-                        .map(|value| base.resolve(&value))
+                        .map(|value| self.terms.resolve_kept(&value, base))
                         .transpose()?;
                     let version = attrs
                         .remove(AttributeName::VersionIri)
-                        .map(|value| base.resolve(&value))
+                        .map(|value| self.terms.resolve_kept(&value, base))
                         .transpose()?;
                     let identity = OntologyId::try_new(ontology, version)
                         .map_err(|_| Error::Syntax("versionIRI requires ontologyIRI"))?;
@@ -170,7 +170,7 @@ impl Machine {
                 }
                 None => return Err(Error::Syntax("expected exactly one Ontology root")),
                 Some(Kind::Root(phase)) => {
-                    let (next, kind) = Phase::member(local, &mut attrs, base)?;
+                    let (next, kind) = Phase::member(local, &mut attrs, base, &mut self.terms)?;
                     if *phase > next {
                         return Err(Error::Syntax("out-of-order ontology member"));
                     }
@@ -200,10 +200,10 @@ impl Machine {
     fn own_base(&mut self, reference: &str) -> Result<Base, Error> {
         let limit = self.config.max_event_bytes;
         let base = self.bases.current().nested(reference)?;
-        if base.len() > limit {
+        if base.iri_bytes() > limit {
             return Err(Error::BaseLimit { limit });
         }
-        self.terms.text.charge(base.len())?;
+        self.terms.text.charge(base.bytes())?;
         Ok(base)
     }
 

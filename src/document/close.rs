@@ -5,6 +5,7 @@ use owl_structural_model::{
     KeyProperties, UnaryDataRange,
 };
 
+use super::attributes::xml_space;
 use super::data_range_arity::DataRangeArity;
 use super::frame::*;
 use super::machine::*;
@@ -24,7 +25,11 @@ impl Machine {
                 OntologyEvent::Prefix { name, iri }
             }
             Kind::Import(text) => {
-                let iri = self.bases.current().resolve(&text)?;
+                let base = self.bases.current();
+                let iri = base.resolve(&text)?;
+                if let Some(owl_api) = &mut self.terms.owl_api {
+                    owl_api.joined(text.trim_matches(xml_space), base, &iri);
+                }
                 self.terms.text.charge(iri.as_str().len())?;
                 OntologyEvent::Import(iri)
             }

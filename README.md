@@ -100,6 +100,51 @@ that `Config::new` gets. When that base is not known, use
 `Error::RelativeIri`, which has the IRI, unless the document sets `xml:base`
 around it.
 
+### The OWL API reads some of them differently
+
+The OWL API, and so Protégé and ROBOT, does not resolve a relative IRI. It joins
+the text of the base and that of the IRI, and it writes files that way. Often the
+result is the same, and sometimes it is another entity:
+
+| `xml:base` | `IRI` | By the W3C recommendation | OWL API |
+| --- | --- | --- | --- |
+| `http://example.com/shop` | `#Teapot` | `http://example.com/shop#Teapot` | the same |
+| `http://example.com/shop/` | `Teapot` | `http://example.com/shop/Teapot` | the same |
+| `http://example.com/shop` | `/Teapot` | `http://example.com/Teapot` | `http://example.com/shop/Teapot` |
+| `http://example.com/shop#` | `Teapot` | `http://example.com/Teapot` | `http://example.com/shop#Teapot` |
+
+The events always have the IRI of the recommendation. A program that has to know
+about the others asks for them, and decides whether to go on:
+
+```rust
+use std::ops::ControlFlow;
+
+use owl_xml_codec::OwlXmlReader;
+use tokio::io::AsyncRead;
+
+/// Refuse a document that means something else to the OWL API.
+fn strict<R: AsyncRead + Unpin>(reader: OwlXmlReader<R>) -> OwlXmlReader<R> {
+    reader.with_owl_api_readings(|readings| {
+        eprintln!("line {}: {readings}", readings.position.line());
+        ControlFlow::Break(())
+    })
+}
+```
+
+Reading then fails with `Error::IriReadings`, which has both IRIs. The way out for
+the author is to open the document in the program that wrote it, and to save it in
+a format with full IRIs, such as functional syntax or RDF/XML.
+
+This is for the IRIs of entities, annotation values, datatypes and imports. The
+OWL API keeps a relative `ontologyIRI`, `versionIRI` or `facet` as it is written,
+and joins a name with a relative `Prefix` to the base, so those are reported too.
+Versions 4.5.29, 5.1.20 and 5.5.1 do the same; the [test data](tests/owl_api/SOURCE.md)
+has what they read.
+
+One case is not reported. The OWL API remembers what it made of each text, so where
+the same relative IRI stands under two different `xml:base`s, it reads the second
+one as the first.
+
 ## Untrusted input
 
 A document can come from anyone. Whatever it holds, reading it ends in events
