@@ -9,6 +9,16 @@ use crate::Error;
 pub(crate) struct Base(Option<Iri<String>>);
 
 impl Base {
+    /// A fragment of the base plays no part (RFC 3986, section 5.1). Many files
+    /// have one: the base of an ontology `http://example.com/shop#`.
+    fn without_fragment(iri: Iri<String>) -> Iri<String> {
+        let Some(end) = iri.as_str().find('#') else {
+            return iri;
+        };
+        Iri::parse_owned(iri.as_str()[..end].to_owned())
+            .expect("an IRI is one without its fragment too")
+    }
+
     /// The IRI that `reference` means here, without the XML white space around
     /// it. An absolute IRI is kept as it is written, dot segments included:
     /// OWL compares IRIs by their characters, so another spelling would be
@@ -36,7 +46,8 @@ impl Base {
 
     /// The base that an `xml:base` here gives.
     pub(super) fn nested(&self, reference: &str) -> Result<Self, Error> {
-        Ok(Self(Some(self.resolve(reference)?)))
+        let iri = self.resolve(reference)?;
+        Ok(Self(Some(Self::without_fragment(iri))))
     }
 
     pub(super) fn iri(&self) -> Option<&Iri<String>> {
@@ -63,7 +74,7 @@ pub(super) struct Bases {
 impl Bases {
     pub(super) fn new(document: Option<Iri<String>>) -> Self {
         Self {
-            document: Base(document),
+            document: Base(document.map(Base::without_fragment)),
             overrides: Vec::new(),
         }
     }

@@ -126,3 +126,32 @@ async fn reused_buffers_do_not_lend_a_base() {
     );
     let _: ReaderBuffers = second.into_buffers();
 }
+
+/// The fragment of a base plays no part, in RFC 3986 and in `xml:base`.
+#[tokio::test]
+async fn a_base_can_have_a_fragment() {
+    for (reference, expected) in [
+        ("Cup", "http://example.com/a/Cup"),
+        ("#Cup", "http://example.com/a/shop#Cup"),
+        ("", "http://example.com/a/shop"),
+        ("?q", "http://example.com/a/shop?q"),
+    ] {
+        let class = |iri| format!(r#"<Declaration><Class IRI="{iri}"/></Declaration>"#);
+        let member = class(reference);
+        let expected = ontology("", &class(expected));
+        let config = Config::without_base(size());
+        let expected = read_all(expected.as_bytes(), &config).await.unwrap();
+        for fragment in ["", "#", "#top"] {
+            let base = format!("http://example.com/a/shop{fragment}");
+            let in_document = ontology(&format!(r#"xml:base="{base}""#), &member);
+            let from_caller = ontology("", &member);
+            for (document, config) in [
+                (in_document, Config::without_base(size())),
+                (from_caller, based(&base)),
+            ] {
+                let events = read_all(document.as_bytes(), &config).await.unwrap();
+                assert_eq!(events, expected, "{document}");
+            }
+        }
+    }
+}
