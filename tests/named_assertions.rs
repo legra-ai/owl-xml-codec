@@ -88,7 +88,7 @@ async fn assertion_rejects_wrong_order_arity_or_anonymous_individuals() {
             if anonymous {
                 matches!(result, Err(Error::Unsupported(_)))
             } else {
-                matches!(result, Err(Error::Syntax(_)))
+                matches!(result, Err(Error::Element(_)))
             },
             "{axiom}: {result:?}"
         );

@@ -92,7 +92,7 @@ async fn invalid_annotation_axioms_do_not_emit_partial_events() {
     ] {
         let xml = format!(r#"<Ontology xmlns="http://www.w3.org/2002/07/owl#">{axiom}</Ontology>"#);
         let (events, result) = read_until_error(xml.as_bytes(), &config()).await;
-        assert!(matches!(result, Err(Error::Syntax(_))), "{axiom}");
+        assert!(matches!(result, Err(Error::Element(_))), "{axiom}");
         assert!(matches!(events.as_slice(), [OntologyEvent::Ontology(_)]));
     }
 }

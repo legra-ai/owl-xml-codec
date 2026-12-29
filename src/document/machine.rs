@@ -15,7 +15,7 @@ use super::property_axiom::*;
 use super::terms::Terms;
 use xml_input::Doctype;
 
-use crate::{Config, Error, OntologyEvent};
+use crate::{Config, ElementProblem, Error, Excerpt, OntologyEvent};
 
 pub(crate) struct Machine {
     pub(crate) config: Config,
@@ -45,7 +45,7 @@ impl Machine {
         let limit = self.config.max_event_bytes;
         let name = element.name().0;
         let attributes = element.attributes().map(|attr| {
-            let attr = attr.map_err(|_| Error::Syntax("invalid XML attribute"))?;
+            let attr = attr.map_err(|_| Error::from(ElementProblem::InvalidTag).about(name))?;
             Ok::<_, Error>((attr.key.0, attr.value))
         });
         let Some(tag) = entities.complete(name, attributes, limit)? else {
@@ -75,7 +75,7 @@ impl Machine {
         entities: Option<&Doctype>,
     ) -> Result<(), Error> {
         let frame = self.open(resolver, element, entities)?;
-        self.finish(frame, resolver)
+        self.finish(frame, resolver, element.name().0)
     }
 
     /// Whether the next element is the root or a member of it, with which an
@@ -92,6 +92,17 @@ impl Machine {
         element: &BytesStart<'_>,
         entities: Option<&Doctype>,
     ) -> Result<Frame, Error> {
+        self.classify(resolver, element, entities)
+            .map_err(|error| error.about(element.name().0))
+    }
+
+    #[inline]
+    fn classify(
+        &mut self,
+        resolver: &mut NamespaceResolver,
+        element: &BytesStart<'_>,
+        entities: Option<&Doctype>,
+    ) -> Result<Frame, Error> {
         if self.frames.len() >= self.config.max_depth {
             return Err(Error::DepthLimit {
                 limit: self.config.max_depth,
@@ -102,7 +113,9 @@ impl Machine {
         if attrs.scoped() {
             self.element_names.scope_changed();
         }
-        let local = self.element_names.owl_local(resolver, element.name())?;
+        let local = self
+            .element_names
+            .owl_local(resolver, element.name(), !self.root_found)?;
         if self.frames.len() == 1 {
             self.axiom_nodes = 0;
             self.terms.text.begin_axiom()?;
@@ -141,7 +154,7 @@ impl Machine {
         });
         let kind = if annotation && can_annotate {
             if self.frames.last().unwrap().operands_started {
-                return Err(Error::Syntax("annotations must precede operands"));
+                return Err(ElementProblem::AnnotationTooLate.into());
             }
             Kind::Annotation {
                 property: None,
@@ -163,16 +176,19 @@ impl Machine {
                         .map(|value| self.terms.resolve_kept(&value, base))
                         .transpose()?;
                     let identity = OntologyId::try_new(ontology, version)
-                        .map_err(|_| Error::Syntax("versionIRI requires ontologyIRI"))?;
+                        .map_err(|_| ElementProblem::VersionWithoutOntology)?;
                     self.output = Some(OntologyEvent::Ontology(identity));
                     self.root_found = true;
                     Kind::Root(Phase::Prefix)
                 }
-                None => return Err(Error::Syntax("expected exactly one Ontology root")),
+                None if self.root_found => {
+                    return Err(Error::Syntax("there is another element after the ontology"));
+                }
+                None => return Err(ElementProblem::NotOntology.into()),
                 Some(Kind::Root(phase)) => {
                     let (next, kind) = Phase::member(local, &mut attrs, base, &mut self.terms)?;
                     if *phase > next {
-                        return Err(Error::Syntax("out-of-order ontology member"));
+                        return Err(ElementProblem::TooLate.into());
                     }
                     *phase = next;
                     kind
@@ -207,17 +223,26 @@ impl Machine {
         Ok(base)
     }
 
-    pub(crate) fn end(&mut self, resolver: &mut NamespaceResolver) -> Result<(), Error> {
+    pub(crate) fn end(
+        &mut self,
+        resolver: &mut NamespaceResolver,
+        name: &str,
+    ) -> Result<(), Error> {
         let Some(frame) = self.frames.pop() else {
             return Err(Error::Syntax("unmatched end element"));
         };
-        self.finish(frame, resolver)
+        self.finish(frame, resolver, name)
     }
 
     /// Complete the frame of the element that just ended, which is no
     /// longer stacked.
     #[inline]
-    fn finish(&mut self, frame: Frame, resolver: &mut NamespaceResolver) -> Result<(), Error> {
+    fn finish(
+        &mut self,
+        frame: Frame,
+        resolver: &mut NamespaceResolver,
+        name: &str,
+    ) -> Result<(), Error> {
         let scoped = frame.scoped;
         let event = self.close(frame.kind, AxiomAnnotations::new(frame.annotations));
         self.bases.leave(self.frames.len());
@@ -225,7 +250,7 @@ impl Machine {
             self.element_names.scope_changed();
             resolver.pop();
         }
-        event
+        event.map_err(|error| error.about(name))
     }
 
     /// Emit a completed event; an axiom receives its annotations.
@@ -374,6 +399,15 @@ impl Machine {
         self.root_found && self.frames.is_empty()
     }
 
+    /// The error for text that is in no element that has text.
+    #[cold]
+    pub(crate) fn stray_text(&self, text: &str) -> Error {
+        Error::StrayText {
+            text: Excerpt::new(text.trim_matches(xml_space)),
+            is_before_root: !self.root_found,
+        }
+    }
+
     pub(crate) fn append(&mut self, text: &str) -> Result<(), Error> {
         check_text(text)?;
         if let Some(Frame {
@@ -389,7 +423,7 @@ impl Machine {
             self.terms.text.charge(text.len())?;
             content.push_str(text);
         } else if !text.chars().all(xml_space) {
-            return Err(Error::Syntax("unexpected ontology text"));
+            return Err(self.stray_text(text));
         }
         Ok(())
     }

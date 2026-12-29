@@ -3,13 +3,13 @@ mod common;
 use std::num::NonZeroUsize;
 
 use common::read_all;
-use iri_namespace::{ExpansionError, PrefixLabel};
+use iri_namespace::PrefixLabel;
 use iri_rfc3987::Iri;
 use owl_structural_model::{
     AnnotationSubject, AnnotationValue, Axiom, ClassExpression, Entity, OntologyId, OwlLiteral,
 };
 use owl_xml_codec::{
-    Config, Error, OntologyEvent, OwlXmlWriter, PrefixDeclarationError, WriteLimits,
+    Config, ElementProblem, Error, OntologyEvent, OwlXmlWriter, PrefixDeclarationError, WriteLimits,
 };
 
 fn iri(value: &str) -> Iri<String> {
@@ -137,9 +137,8 @@ async fn reader_expands_sparql_10_local_names_without_escapes() {
         assert!(
             matches!(
                 read_all(source.as_bytes(), &config()).await,
-                Err(Error::AbbreviatedIri(
-                    ExpansionError::InvalidLocalName(_) | ExpansionError::MissingColon
-                ))
+                Err(Error::Element(error))
+                    if matches!(error.problem, ElementProblem::AbbreviatedIri { .. })
             ),
             "{value}"
         );
@@ -153,7 +152,7 @@ async fn reader_refuses_an_identical_prefix_redeclaration() {
     </Ontology>"#;
     assert!(matches!(
         read_all(source.as_slice(), &config()).await,
-        Err(Error::Prefix(PrefixDeclarationError::Duplicate { label, rebinding: None }))
+        Err(Error::Prefix(PrefixDeclarationError::Duplicate { label }))
             if label.as_str() == "ex"
     ));
 }

@@ -7,13 +7,15 @@
 //! rules: a bounded table and no redeclaration of a prefix name, not even to
 //! the same IRI.
 
-use std::cell::Cell;
+use std::{cell::Cell, fmt};
 
 use iri_namespace::{
     Declaration, ExpansionError, LocalGrammar, NameSyntax, PrefixLabel, PrefixMap, PrefixMapError,
     RedeclarationPolicy,
 };
 use iri_rfc3987::Iri;
+
+use crate::Excerpt;
 
 /// The name syntax of every OWL/XML prefixed name.
 pub(crate) const SYNTAX: NameSyntax = NameSyntax::OwlXml;
@@ -25,16 +27,13 @@ const LOCAL: LocalGrammar = LocalGrammar::PnLocalSparql10;
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PrefixDeclarationError {
     /// The name is not an OWL/XML prefix name (SPARQL `PN_PREFIX` or empty).
-    #[error("invalid OWL/XML prefix name {0:?}")]
-    InvalidName(String),
+    #[error("{}", InvalidPrefixName(.0))]
+    InvalidName(Excerpt),
     /// The name was already declared in this document.
-    #[error("duplicate OWL/XML prefix declaration for {:?}", .label.as_str())]
+    #[error("the prefix {label} is declared twice")]
     Duplicate {
         /// The redeclared prefix name.
-        label: PrefixLabel<String>,
-        /// The rejected redeclaration to a different IRI, when it was one.
-        #[source]
-        rebinding: Option<PrefixMapError>,
+        label: Excerpt,
     },
     /// The table already holds its configured maximum of declarations.
     #[error("OWL/XML prefix table exceeds {limit} declarations")]
@@ -42,6 +41,31 @@ pub enum PrefixDeclarationError {
         /// The configured maximum.
         limit: usize,
     },
+}
+
+/// Says what is wrong with a prefix name, and how to repair it if only a colon
+/// is too many.
+struct InvalidPrefixName<'a>(&'a Excerpt);
+
+impl fmt::Display for InvalidPrefixName<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = self.0;
+        let repaired = name.as_str().strip_suffix(':').filter(|repaired| {
+            let label = PrefixLabel::try_new((*repaired).to_owned());
+            !name.is_cut() && label.is_ok_and(|label| SYNTAX.accepts_prefix(&label))
+        });
+        if let Some(repaired) = repaired {
+            return write!(
+                f,
+                "the prefix name {name} has a colon at its end; write name=\"{repaired}\""
+            );
+        }
+        write!(
+            f,
+            "{name} is not a prefix name: it has to start with a letter, and can have letters, \
+             digits, '.', '-' and '_', but no '.' at its end"
+        )
+    }
 }
 
 /// The bounded, document-scoped OWL/XML prefix table.
@@ -85,10 +109,12 @@ impl PrefixTable {
     pub(crate) fn label(name: String) -> Result<PrefixLabel<String>, PrefixDeclarationError> {
         match PrefixLabel::try_new(name) {
             Ok(label) if SYNTAX.accepts_prefix(&label) => Ok(label),
-            Ok(label) => Err(PrefixDeclarationError::InvalidName(
-                label.as_str().to_owned(),
-            )),
-            Err(error) => Err(PrefixDeclarationError::InvalidName(error.label)),
+            Ok(label) => Err(PrefixDeclarationError::InvalidName(Excerpt::new(
+                label.as_str(),
+            ))),
+            Err(error) => Err(PrefixDeclarationError::InvalidName(Excerpt::new(
+                &error.label,
+            ))),
         }
     }
 
@@ -105,14 +131,13 @@ impl PrefixTable {
         limit: usize,
     ) -> Result<(), PrefixDeclarationError> {
         if !SYNTAX.accepts_prefix(label) {
-            return Err(PrefixDeclarationError::InvalidName(
-                label.as_str().to_owned(),
-            ));
+            return Err(PrefixDeclarationError::InvalidName(Excerpt::new(
+                label.as_str(),
+            )));
         }
         if map.get(label.as_str()).is_some() {
             return Err(PrefixDeclarationError::Duplicate {
-                label: label.clone(),
-                rebinding: None,
+                label: Excerpt::new(label.as_str()),
             });
         }
         if map.len() >= limit {
@@ -141,16 +166,11 @@ impl PrefixTable {
     ) -> Result<(), PrefixDeclarationError> {
         match declared {
             Ok(Declaration::Added) => Ok(()),
-            Ok(Declaration::Unchanged | Declaration::Replaced { .. }) => {
+            Ok(Declaration::Unchanged | Declaration::Replaced { .. }) | Err(_) => {
                 Err(PrefixDeclarationError::Duplicate {
-                    label: label.clone(),
-                    rebinding: None,
+                    label: Excerpt::new(label.as_str()),
                 })
             }
-            Err(error) => Err(PrefixDeclarationError::Duplicate {
-                label: label.clone(),
-                rebinding: Some(error),
-            }),
         }
     }
 

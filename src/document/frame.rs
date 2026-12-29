@@ -130,6 +130,16 @@ pub(super) enum AnnotationRelation {
     Range,
 }
 
+impl AnnotationRelation {
+    /// What it takes, for an error.
+    pub(super) const fn parts(&self) -> &'static str {
+        match self {
+            Self::Sub => "two annotation properties",
+            Self::Domain | Self::Range => "one annotation property and one IRI",
+        }
+    }
+}
+
 pub(super) enum DataRelationAxiom {
     Sub,
     Equivalent,
@@ -166,7 +176,7 @@ impl ClassAxiom {
         if self == Self::SubClassOf {
             let [sub, sup]: [ClassExpression; 2] = operands
                 .try_into()
-                .map_err(|_| Error::Syntax("SubClassOf requires two class operands"))?;
+                .map_err(|_| Error::incomplete("two class expressions"))?;
             return Ok(Axiom::sub_class_of(sub, sup));
         }
         let mut operands = operands.into_iter();
@@ -174,28 +184,30 @@ impl ClassAxiom {
             Some(
                 match operands
                     .next()
-                    .ok_or(Error::Syntax("missing DisjointUnion class"))?
+                    .ok_or_else(|| Error::incomplete("one Class and class expressions"))?
                 {
                     ClassExpression::Named(v) => v,
-                    _ => return Err(Error::Syntax("DisjointUnion starts with a named class")),
+                    _ => return Err(Error::incomplete("a Class as its first part")),
                 },
             )
         } else {
             None
         };
-        let classes = operands.collect();
+        // bounded: by the operand limit.
+        let classes: Vec<_> = operands.collect();
+        let found = classes.len();
         match head {
             Some(class) => Axiom::disjoint_union(class, classes),
             None if self == Self::EquivalentClasses => Axiom::equivalent_classes(classes),
             None => Axiom::disjoint_classes(classes),
         }
-        .map_err(|_| Error::Syntax("at least two class list operands"))
+        .map_err(|_| Error::too_few("class expressions", 2, found))
     }
 
     pub(super) fn check_operand_limit(self, count: usize, limit: usize) -> Result<(), Error> {
         if self == Self::SubClassOf {
             if count == 2 {
-                return Err(Error::Syntax("too many axiom operands"));
+                return Err(Error::surplus("two class expressions"));
             }
         } else if count.saturating_sub(usize::from(self == Self::DisjointUnion)) == limit {
             return Err(Error::ClassOperandLimit { limit });

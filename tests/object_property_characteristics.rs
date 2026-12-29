@@ -124,7 +124,7 @@ async fn rejects_wrong_element_or_arity_without_emitting_an_axiom() {
         );
         let (events, result) = read_until_error(input.as_bytes(), &config()).await;
         assert!(
-            matches!(result, Err(Error::Syntax(_))),
+            matches!(result, Err(Error::Element(_))),
             "{operand}: {result:?}"
         );
         assert!(matches!(events.as_slice(), [OntologyEvent::Ontology(_)]));

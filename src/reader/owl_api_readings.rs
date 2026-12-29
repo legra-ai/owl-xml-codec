@@ -7,7 +7,7 @@ use rdf_structural_model::DocumentPosition;
 use tokio::io::AsyncRead;
 
 use super::OwlXmlReader;
-use crate::Error;
+use crate::{Error, excerpt::Shortened};
 
 /// One relative IRI that the OWL API, and so Protégé and ROBOT, reads as
 /// another one.
@@ -30,7 +30,9 @@ impl std::fmt::Display for IriReadings {
         write!(
             f,
             "relative IRI \"{}\" means <{}>, but the OWL API reads it as <{}>",
-            self.written, self.resolved, self.owl_api
+            Shortened(&self.written),
+            Shortened(self.resolved.as_str()),
+            Shortened(&self.owl_api)
         )
     }
 }

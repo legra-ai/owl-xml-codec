@@ -149,7 +149,7 @@ async fn refuses_malformed_schema_axiom_operands() {
         let xml = format!(r#"<Ontology xmlns="http://www.w3.org/2002/07/owl#">{axiom}</Ontology>"#);
         assert!(matches!(
             read_all(xml.as_bytes(), &Config::new(iri("urn:base"), limit(4096))).await,
-            Err(Error::Syntax(_))
+            Err(Error::Element(_))
         ));
     }
 }

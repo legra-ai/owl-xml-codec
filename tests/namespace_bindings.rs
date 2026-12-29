@@ -49,7 +49,7 @@ async fn effective_namespaces_keep_ordered_scope_and_reserved_bindings() {
     ] {
         let result = read_all(source.as_bytes(), &config()).await;
         assert!(
-            matches!(result, Err(Error::Xml(_) | Error::Syntax(_))),
+            matches!(result, Err(Error::Xml(_) | Error::Element(_))),
             "{source}: {result:?}"
         );
     }

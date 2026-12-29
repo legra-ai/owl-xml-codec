@@ -31,10 +31,11 @@ impl Machine {
                 self.push_class(ClassExpression::object_has_self(property))?;
                 return Ok(());
             }
-            Kind::ValueRestriction { .. } | Kind::SelfRestriction(None) => {
-                return Err(Error::Syntax(
-                    "incomplete has-value or has-self restriction",
-                ));
+            Kind::ValueRestriction { .. } => {
+                return Err(Error::incomplete("one object property and one individual"));
+            }
+            Kind::SelfRestriction(None) => {
+                return Err(Error::incomplete("one object property"));
             }
             Kind::Restriction {
                 form,
@@ -72,13 +73,20 @@ impl Machine {
                         property,
                         filler.map(|filler| *filler),
                     ),
-                    _ => return Err(Error::Syntax("restriction requires a class filler")),
+                    _ => {
+                        return Err(Error::incomplete(
+                            "one object property and one class expression",
+                        ));
+                    }
                 };
                 self.push_class(expression)?;
                 return Ok(());
             }
-            Kind::Restriction { .. } => {
-                return Err(Error::Syntax("restriction requires property then filler"));
+            Kind::Restriction { form, .. } => {
+                return Err(Error::incomplete(match form {
+                    ObjectRestriction::Cardinality(_) => "one object property",
+                    _ => "one object property and one class expression",
+                }));
             }
             Kind::Annotation {
                 property: Some(property),
@@ -96,7 +104,9 @@ impl Machine {
                 parent.annotations.push(annotation);
                 return Ok(());
             }
-            Kind::Annotation { .. } => return Err(Error::Syntax("incomplete annotation")),
+            Kind::Annotation { .. } => {
+                return Err(Error::incomplete("one annotation property and one value"));
+            }
             Kind::AnnotationAssertion {
                 property: Some(property),
                 subject: Some(subject),
@@ -112,8 +122,13 @@ impl Machine {
                 };
                 OntologyEvent::Axiom(Box::new(axiom))
             }
-            Kind::AnnotationAssertion { .. } | Kind::AnnotationRelation(..) => {
-                return Err(Error::Syntax("incomplete annotation axiom"));
+            Kind::AnnotationAssertion { .. } => {
+                return Err(Error::incomplete(
+                    "one annotation property, one subject and one value",
+                ));
+            }
+            Kind::AnnotationRelation(relation, _) => {
+                return Err(Error::incomplete(relation.parts()));
             }
             Kind::AnnotationProperty(property) => {
                 match self.frames.last_mut().map(|f| &mut f.kind) {
@@ -170,8 +185,9 @@ impl Machine {
                 return Ok(());
             }
             Kind::PropertyChain(members) => {
+                let found = members.len();
                 let chain = ObjectPropertyChain::try_new(members)
-                    .map_err(|_| Error::Syntax("at least two object property chain members"))?;
+                    .map_err(|_| Error::too_few("object properties", 2, found))?;
                 let Some(Kind::Properties(PropertyAxiom::Subproperty(slot @ None, None))) =
                     self.frames.last_mut().map(|frame| &mut frame.kind)
                 else {
@@ -187,7 +203,7 @@ impl Machine {
                 return Ok(());
             }
             Kind::InverseProperty(None) => {
-                return Err(Error::Syntax("missing named property in ObjectInverseOf"));
+                return Err(Error::incomplete("one ObjectProperty"));
             }
             Kind::NamedProperty(iri) => {
                 if let Some(Kind::InverseProperty(slot @ None)) =

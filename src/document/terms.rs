@@ -9,7 +9,7 @@ use super::frame::{Kind, TextKind};
 use super::intern_table::InternTable;
 use super::literal_form::LiteralForm;
 use super::owl_api::OwlApi;
-use crate::{Config, Error, prefix_table::PrefixTable, text_budget::TextBudget};
+use crate::{Config, ElementProblem, Error, prefix_table::PrefixTable, text_budget::TextBudget};
 
 /// What [`Terms`] hands to the next document.
 #[derive(Default)]
@@ -93,7 +93,11 @@ impl Terms {
             &self.references,
             self.limit,
             &mut self.text,
-            || prefixes.expand(abbreviated).map_err(Error::AbbreviatedIri),
+            || {
+                prefixes
+                    .expand(abbreviated)
+                    .map_err(|error| ElementProblem::abbreviated(abbreviated, &error).into())
+            },
         )?;
         if let Some(owl_api) = &mut self.owl_api {
             owl_api.name(abbreviated, base, &iri);
@@ -155,9 +159,8 @@ impl Terms {
         ) {
             (Some(reference), None) => self.resolve(&reference, base),
             (None, Some(abbreviated)) => self.expand(&abbreviated, base),
-            _ => Err(Error::Syntax(
-                "exactly one of IRI or abbreviatedIRI is required",
-            )),
+            (None, None) => Err(ElementProblem::NoIri.into()),
+            (Some(_), Some(_)) => Err(ElementProblem::TwoIris.into()),
         }
     }
 

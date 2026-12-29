@@ -167,7 +167,7 @@ async fn a_language_and_a_datatype_that_contradict_each_other_are_refused() {
     ] {
         let source = document(&attributes, "1");
         let (_, result) = read_until_error(source.as_bytes(), &config()).await;
-        assert!(matches!(result, Err(Error::Syntax(_))), "{attributes}");
+        assert!(matches!(result, Err(Error::Element(_))), "{attributes}");
     }
 }
 

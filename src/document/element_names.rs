@@ -3,7 +3,9 @@
 use quick_xml::name::{NamespaceResolver, QName, ResolveResult};
 
 use super::frame::OWL;
-use crate::Error;
+use crate::{ElementProblem, Error, Excerpt};
+
+const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 
 /// Resolves element names to their OWL local names, remembering the last
 /// prefix found to bind the OWL namespace. Namespace bindings change only
@@ -20,6 +22,7 @@ impl ElementNames {
         &mut self,
         resolver: &NamespaceResolver,
         name: QName<'n>,
+        is_root: bool,
     ) -> Result<&'n str, Error> {
         let raw = name.into_inner();
         let (prefix, local) = match memchr::memchr(b':', raw.as_bytes()) {
@@ -36,10 +39,26 @@ impl ElementNames {
         }
         let (namespace, local) = resolver.resolve_element(name);
         if !matches!(namespace, ResolveResult::Bound(value) if value.0 == OWL) {
-            return Err(Error::Syntax("expected an OWL namespace element"));
+            return Err(Self::foreign(&namespace, local.into_inner(), is_root).into());
         }
         self.owl_prefix = Some(prefix.into());
         Ok(local.into_inner())
+    }
+
+    /// What is wrong with an element that is not in the namespace of OWL.
+    #[cold]
+    fn foreign(namespace: &ResolveResult<'_>, local: &str, is_root: bool) -> ElementProblem {
+        match namespace {
+            ResolveResult::Bound(value) if is_root && value.0 == RDF && local == "RDF" => {
+                ElementProblem::RdfXml
+            }
+            _ if is_root && local != "Ontology" => ElementProblem::NotOntology,
+            ResolveResult::Bound(value) => ElementProblem::OtherNamespace(Excerpt::new(value.0)),
+            ResolveResult::Unbound => ElementProblem::NoNamespace { is_root },
+            ResolveResult::Unknown(prefix) => ElementProblem::UndeclaredPrefix {
+                prefix: Excerpt::new(prefix),
+            },
+        }
     }
 
     /// Forget the remembered prefix after namespace bindings change.

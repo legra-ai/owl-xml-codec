@@ -69,7 +69,7 @@ async fn an_abbreviated_iri_can_be_a_prefix_alone() {
     assert_eq!(seen, expected);
     assert!(matches!(
         read(r#"<Declaration><Class abbreviatedIRI="other:"/></Declaration>"#).await,
-        Err(Error::AbbreviatedIri(_))
+        Err(Error::Element(_))
     ));
 }
 
@@ -109,10 +109,7 @@ async fn a_node_id_can_start_as_a_blank_node_label() {
             r#"<ClassAssertion><Class IRI="urn:c"/><AnonymousIndividual nodeID="{wrong}"/></ClassAssertion>"#
         );
         assert!(
-            matches!(
-                read(&axiom).await,
-                Err(Error::Syntax("nodeID must be an XML NCName"))
-            ),
+            matches!(read(&axiom).await, Err(Error::Element(_))),
             "{wrong}"
         );
     }

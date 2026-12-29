@@ -36,16 +36,17 @@ impl Machine {
             Kind::Declaration(Some(entity)) => {
                 OntologyEvent::Axiom(Box::new(Axiom::declaration(entity)))
             }
-            Kind::Declaration(None) => return Err(Error::Syntax("missing declaration operand")),
+            Kind::Declaration(None) => return Err(Error::incomplete("one entity")),
             Kind::Classes(form, operands) => OntologyEvent::Axiom(Box::new(form.finish(operands)?)),
             Kind::Key {
                 class,
                 objects,
                 data,
             } => {
-                let class = class.ok_or(Error::Syntax("missing HasKey class expression"))?;
+                let class = class
+                    .ok_or_else(|| Error::incomplete("one class expression and its properties"))?;
                 let properties = KeyProperties::try_new(objects, data)
-                    .map_err(|_| Error::Syntax("HasKey requires at least one property"))?;
+                    .map_err(|_| Error::too_few("properties", 1, 0))?;
                 OntologyEvent::Axiom(Box::new(Axiom::has_key(*class, properties)))
             }
             Kind::NamedClass(iri) => {
@@ -53,21 +54,20 @@ impl Machine {
                 return Ok(());
             }
             Kind::BooleanClass(operator, operands) => {
+                let found = operands.len();
                 let class = match operator {
                     BooleanOperator::Intersection => {
                         ClassExpression::object_intersection_of(operands)
                     }
                     BooleanOperator::Union => ClassExpression::object_union_of(operands),
                     BooleanOperator::Complement => {
-                        let [operand]: [_; 1] = operands.try_into().map_err(|_| {
-                            Error::Syntax("ObjectComplementOf requires one operand")
-                        })?;
+                        let [operand]: [_; 1] = operands
+                            .try_into()
+                            .map_err(|_| Error::incomplete("one class expression"))?;
                         Ok(ClassExpression::object_complement_of(operand))
                     }
                 }
-                .map_err(|_| {
-                    Error::Syntax("boolean class expression requires at least two operands")
-                })?;
+                .map_err(|_| Error::too_few("class expressions", 2, found))?;
                 self.push_class(class)?;
                 return Ok(());
             }
@@ -91,24 +91,26 @@ impl Machine {
                 OntologyEvent::Axiom(Box::new(axiom))
             }
             Kind::DataAssertion(..) => {
-                return Err(Error::Syntax("incomplete data property assertion"));
+                return Err(Error::incomplete(
+                    "one data property, one individual and one Literal",
+                ));
             }
             Kind::DataRelation(form, operands) => {
+                let found = operands.len();
+                let too_few = || Error::too_few("data properties", 2, found);
                 let axiom = match form {
                     DataRelationAxiom::Sub => {
-                        let [sub, sup]: [_; 2] = operands.try_into().map_err(|_| {
-                            Error::Syntax("SubDataPropertyOf requires two operands")
-                        })?;
+                        let [sub, sup]: [_; 2] = operands
+                            .try_into()
+                            .map_err(|_| Error::incomplete("two data properties"))?;
                         Axiom::sub_data_property_of(sub, sup)
                     }
-                    DataRelationAxiom::Equivalent => Axiom::equivalent_data_properties(operands)
-                        .map_err(|_| {
-                            Error::Syntax("EquivalentDataProperties requires at least two operands")
-                        })?,
-                    DataRelationAxiom::Disjoint => Axiom::disjoint_data_properties(operands)
-                        .map_err(|_| {
-                            Error::Syntax("DisjointDataProperties requires at least two operands")
-                        })?,
+                    DataRelationAxiom::Equivalent => {
+                        Axiom::equivalent_data_properties(operands).map_err(|_| too_few())?
+                    }
+                    DataRelationAxiom::Disjoint => {
+                        Axiom::disjoint_data_properties(operands).map_err(|_| too_few())?
+                    }
                 };
                 OntologyEvent::Axiom(Box::new(axiom))
             }
@@ -128,20 +130,25 @@ impl Machine {
                 };
                 OntologyEvent::Axiom(Box::new(axiom))
             }
-            Kind::RangeAxiom { .. } => return Err(Error::Syntax("incomplete range axiom")),
+            Kind::RangeAxiom { head_kind, .. } => {
+                return Err(Error::incomplete(if head_kind == EntityKind::Datatype {
+                    "one datatype and one data range"
+                } else {
+                    "one data property and one data range"
+                }));
+            }
             Kind::NamedRange(iri) => {
                 self.push_range(DataRange::datatype(iri))?;
                 return Ok(());
             }
             Kind::DatatypeRestriction(Some(datatype), facets) => {
-                let range = DataRange::datatype_restriction(datatype, facets).map_err(|_| {
-                    Error::Syntax("DatatypeRestriction requires at least one facet restriction")
-                })?;
+                let range = DataRange::datatype_restriction(datatype, facets)
+                    .map_err(|_| Error::too_few("FacetRestrictions", 1, 0))?;
                 self.push_range(range)?;
                 return Ok(());
             }
             Kind::DatatypeRestriction(None, _) => {
-                return Err(Error::Syntax("DatatypeRestriction requires a datatype"));
+                return Err(Error::incomplete("one Datatype and FacetRestrictions"));
             }
             Kind::FacetRestriction(facet, Some(value)) => {
                 let Some(Kind::DatatypeRestriction(Some(_), facets)) =
@@ -153,7 +160,7 @@ impl Machine {
                 return Ok(());
             }
             Kind::FacetRestriction(_, None) => {
-                return Err(Error::Syntax("FacetRestriction requires a literal"));
+                return Err(Error::incomplete("one Literal"));
             }
             Kind::DataRangeRestriction {
                 some,
@@ -166,7 +173,7 @@ impl Machine {
                 } else {
                     ClassExpression::data_all_values_from(properties, range)
                 }
-                .map_err(|_| Error::Syntax("data restriction requires at least one property"))?;
+                .map_err(|_| Error::too_few("data properties", 1, 0))?;
                 self.push_class(expression)?;
                 return Ok(());
             }
@@ -190,33 +197,37 @@ impl Machine {
                 return Ok(());
             }
             Kind::DataCardinality(..) => {
-                return Err(Error::Syntax("data cardinality requires a property"));
+                return Err(Error::incomplete("one data property"));
             }
             Kind::DataValueRestriction(Some(property), Some(value)) => {
                 self.push_class(ClassExpression::data_has_value(property, *value))?;
                 return Ok(());
             }
-            Kind::DataRangeRestriction { .. } | Kind::DataValueRestriction(..) => {
-                return Err(Error::Syntax("incomplete data restriction"));
+            Kind::DataRangeRestriction { .. } => {
+                return Err(Error::incomplete("data properties and one data range"));
+            }
+            Kind::DataValueRestriction(..) => {
+                return Err(Error::incomplete("one data property and one Literal"));
             }
             Kind::DataEnumeration(literals) => {
                 let range = DataRange::data_one_of(literals)
-                    .map_err(|_| Error::Syntax("DataOneOf requires at least one literal"))?;
+                    .map_err(|_| Error::too_few("Literals", 1, 0))?;
                 self.push_range(range)?;
                 return Ok(());
             }
             Kind::CompoundRange(operator, operands) => {
+                let found = operands.len();
                 let range = match operator {
                     BooleanOperator::Intersection => DataRange::data_intersection_of(operands),
                     BooleanOperator::Union => DataRange::data_union_of(operands),
                     BooleanOperator::Complement => {
                         let [operand]: [_; 1] = operands
                             .try_into()
-                            .map_err(|_| Error::Syntax("DataComplementOf requires one operand"))?;
+                            .map_err(|_| Error::incomplete("one data range"))?;
                         Ok(DataRange::data_complement_of(operand))
                     }
                 }
-                .map_err(|_| Error::Syntax("compound range requires at least two operands"))?;
+                .map_err(|_| Error::too_few("data ranges", 2, found))?;
                 self.push_range(range)?;
                 return Ok(());
             }
@@ -226,12 +237,17 @@ impl Machine {
             Kind::FunctionalDataProperty(Some(property)) => {
                 OntologyEvent::Axiom(Box::new(Axiom::functional_data_property(property)))
             }
-            Kind::DataPropertyDomain(..) | Kind::FunctionalDataProperty(..) => {
-                return Err(Error::Syntax("incomplete data property axiom"));
+            Kind::DataPropertyDomain(..) => {
+                return Err(Error::incomplete(
+                    "one data property and one class expression",
+                ));
+            }
+            Kind::FunctionalDataProperty(..) => {
+                return Err(Error::incomplete("one data property"));
             }
             Kind::ObjectEnumeration(individuals) => {
                 let class = ClassExpression::object_one_of(individuals)
-                    .map_err(|_| Error::Syntax("ObjectOneOf requires at least one individual"))?;
+                    .map_err(|_| Error::too_few("individuals", 1, 0))?;
                 self.push_class(class)?;
                 return Ok(());
             }
@@ -239,17 +255,16 @@ impl Machine {
                 OntologyEvent::Axiom(Box::new(Axiom::class_assertion(*class, *individual)))
             }
             Kind::ClassAssertion(..) => {
-                return Err(Error::Syntax(
-                    "class assertion needs a class and an individual",
-                ));
+                return Err(Error::incomplete("one class expression and one individual"));
             }
             Kind::IndividualRelation { same, members } => {
+                let found = members.len();
                 let axiom = if same {
                     Axiom::same_individual(members)
                 } else {
                     Axiom::different_individuals(members)
                 }
-                .map_err(|_| Error::Syntax("at least two individuals"))?;
+                .map_err(|_| Error::too_few("individuals", 2, found))?;
                 OntologyEvent::Axiom(Box::new(axiom))
             }
             Kind::Individual(individual) => {

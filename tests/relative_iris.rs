@@ -104,7 +104,7 @@ async fn a_base_in_the_document_counts_where_it_stands() {
 async fn an_invalid_iri_is_no_relative_one() {
     let document = ontology("", &CUP.replace("#Cup", "#a b"));
     let result = read_all(document.as_bytes(), &Config::without_base(size())).await;
-    assert!(matches!(result, Err(Error::Syntax(_))), "{result:?}");
+    assert!(matches!(result, Err(Error::Element(_))), "{result:?}");
 }
 
 /// The tables of repeated IRIs hold what an earlier document resolved.

@@ -313,6 +313,29 @@ async fn the_base_of_the_caller_counts_as_that_of_the_file() {
     assert_eq!(readings.owl_api, "file:/tmp/shop.owxPot");
 }
 
+/// The error keeps the whole IRIs, for a program. Its message does not.
+#[tokio::test]
+async fn the_message_about_long_iris_stays_short() {
+    let long = "a".repeat(100_000);
+    let document = document("written-slash").replace("/Teapot", &format!("/{long}"));
+    let mut reader = OwlXmlReader::new(document.as_bytes(), config())
+        .with_owl_api_readings(|_| ControlFlow::Break(()));
+    let error = loop {
+        match reader.next_event().await {
+            Ok(event) => assert!(event.is_some(), "the document was read to its end"),
+            Err(error) => break error,
+        }
+    };
+    let text = error.to_string();
+    let written = format!("\"/{}…{}\"", &long[..99], &long[..60]);
+    assert!(text.contains(&written), "{text}");
+    assert_eq!(text.matches('…').count(), 3, "{text}");
+    let Error::IriReadings(readings) = error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(readings.written.len(), long.len() + 1);
+}
+
 /// A reader can go to another thread.
 #[test]
 fn a_receiver_keeps_the_reader_send() {

@@ -76,7 +76,7 @@ async fn print_events(source: impl AsyncRead + Unpin) -> Result<(), Error> {
 Ontology annotations are emitted as `OntologyEvent::OntologyAnnotation`
 between imports and axioms. They use the same nested annotation, scope, and
 size limits as axiom annotations. Unlisted productions remain outside the reader slice. Unsupported input produces a
-typed error. `Error::UnsupportedElement` has the name of the element, at most 64 bytes of it: a rule
+typed error, [with what is wrong and what is expected](#errors). `Error::UnsupportedElement` has the name of the element, at most 64 bytes of it: a rule
 of SWRL, which Protégé can add, is a `DLSafeRule`. The [pinned W3C OWL 2 Primer example](tests/w3c/SOURCE.md) round-trips all
 113 axioms directly, including its two local namespace entities. Namespace declarations
 are normalized before comparing names or applying scope. Full conformance suite
@@ -265,6 +265,29 @@ XML 1.0 says:
 | Parameter entity | does not read it; entity declarations after a reference to it (`%x;`) do not count, unless the document is `standalone="yes"`, and a default or a type of an attribute after it is refused |
 | `<!ATTLIST>` | adds the defaults to the elements, and normalizes the spaces of attributes that are not `CDATA` |
 | `<!ELEMENT>`, `<!NOTATION>`, comments, processing instructions | passes them; it does not validate |
+
+## Errors
+
+An error says which element is wrong, what it found, and what can stand there:
+
+```text
+<NamedIndividual>: "#Cerebral Palsy" is not an IRI; write a space as %20
+<EquivalentClasses>: it needs at least 2 class expressions, and has 1
+<Ontology>: it has no namespace; add xmlns="http://www.w3.org/2002/07/owl#"
+the prefix name "xsd:" has a colon at its end; write name="xsd"
+```
+
+`Error::Element` has an `ElementError`: the name of the element, and an `ElementProblem` with the
+values in it. A program can match on those, for example to offer a repair. A repair is in the text only
+where there is no doubt about it. `OwlXmlReader::error_position` tells the line.
+
+A document can have very long values. `Excerpt` keeps at most 120 bytes of one, around the character
+that is wrong. It shows characters that nobody sees as codes, such as `<U+200B>`. `Error::RelativeIri` and `IriReadings` have the whole IRIs. Of one with more than
+160 characters, their messages have the first 100 and the last 60, with `…` between them.
+
+`UnsupportedAttribute`, `Error::EntityBetweenElements` and `Error::Unsupported` are about documents that
+can be valid, but that the reader does not support. One of them is `xml:lang` on another element than a
+`Literal`: XML hands it down to the texts within, and the reader does not.
 
 ## Comments
 

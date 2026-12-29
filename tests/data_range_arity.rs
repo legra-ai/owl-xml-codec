@@ -73,7 +73,7 @@ async fn unary_only_ranges_in_multi_property_restrictions_are_syntax_errors() {
         assert!(
             matches!(
                 decoded(document(body).as_bytes()).await,
-                Err(Error::Syntax(_))
+                Err(Error::Element(_))
             ),
             "{body}"
         );

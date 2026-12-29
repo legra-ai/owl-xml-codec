@@ -103,7 +103,7 @@ async fn rejects_key_arity_types_and_order_before_emission() {
             r#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><HasKey>{operands}</HasKey></Ontology>"#
         );
         let (events, result) = read_until_error(xml.as_bytes(), &config()).await;
-        assert!(matches!(result, Err(Error::Syntax(_))), "{operands}");
+        assert!(matches!(result, Err(Error::Element(_))), "{operands}");
         assert!(matches!(events.as_slice(), [OntologyEvent::Ontology(_)]));
     }
 }

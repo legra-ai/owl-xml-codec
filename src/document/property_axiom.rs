@@ -8,6 +8,9 @@ use owl_structural_model::{
 use super::frame::*;
 use crate::Error;
 
+const ASSERTION: &str = "one object property and two individuals";
+const CLASS_RELATION: &str = "one object property and one class expression";
+
 type PropertyAxiomBuilder = fn(ObjectPropertyExpression) -> Axiom;
 
 pub(super) enum PropertyAxiom {
@@ -74,6 +77,17 @@ impl PropertyAxiom {
         Some(Kind::Properties(Self::Characteristic(build, None)))
     }
 
+    /// What it takes, for an error.
+    pub(super) const fn parts(&self) -> &'static str {
+        match self {
+            Self::Assertion(..) => ASSERTION,
+            Self::ClassRelation { .. } => CLASS_RELATION,
+            Self::Characteristic(..) => "one object property",
+            Self::InversePair(_) | Self::Subproperty(..) => "two object properties",
+            Self::Relation { .. } => "two or more object properties",
+        }
+    }
+
     pub(super) fn accepts_operand(&self) -> bool {
         match self {
             Self::Assertion(_, property, _) => property.is_none(),
@@ -127,7 +141,7 @@ impl PropertyAxiom {
                     })
                 }
             }
-            Self::ClassRelation { .. } => Err(Error::Syntax("expected a property and a class")),
+            Self::ClassRelation { .. } => Err(Error::incomplete(CLASS_RELATION)),
             Self::Assertion(negative, Some(property), [Some(source), Some(target)]) => {
                 let build = if negative {
                     Axiom::negative_object_property_assertion
@@ -136,9 +150,7 @@ impl PropertyAxiom {
                 };
                 Ok(build(property, *source, *target))
             }
-            Self::Assertion(..) => Err(Error::Syntax(
-                "object property assertion needs a property and two individuals",
-            )),
+            Self::Assertion(..) => Err(Error::incomplete(ASSERTION)),
             Self::Characteristic(build, Some(property)) => Ok(build(property)),
             Self::Subproperty(Some(sub), Some(sup)) => Ok(Axiom::sub_object_property_of(sub, sup)),
             Self::InversePair([Some(first), Some(second)]) => Ok(Axiom::InverseObjectProperties {
@@ -149,16 +161,15 @@ impl PropertyAxiom {
                 equivalent,
                 operands,
             } => {
+                let found = operands.len();
                 let result = if equivalent {
                     Axiom::equivalent_object_properties(operands)
                 } else {
                     Axiom::disjoint_object_properties(operands)
                 };
-                result.map_err(|_| {
-                    Error::Syntax("object property relation requires at least two operands")
-                })
+                result.map_err(|_| Error::too_few("object properties", 2, found))
             }
-            _ => Err(Error::Syntax("missing object property operand")),
+            incomplete => Err(Error::incomplete(incomplete.parts())),
         }
     }
 }

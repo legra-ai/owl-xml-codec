@@ -160,7 +160,7 @@ async fn boolean_class_expressions_require_exact_constructor_arity() {
         );
         assert!(matches!(
             decoded(xml.as_bytes()).await,
-            Err(owl_xml_codec::Error::Syntax(_))
+            Err(owl_xml_codec::Error::Element(_))
         ));
     }
 }
@@ -293,7 +293,7 @@ async fn rejects_invalid_cardinality_and_operand_order() {
         );
         assert!(matches!(
             decoded(xml.as_bytes()).await,
-            Err(owl_xml_codec::Error::Syntax(_))
+            Err(owl_xml_codec::Error::Element(_))
         ));
     }
 }
@@ -359,7 +359,7 @@ async fn object_enumeration_rejects_empty_and_preserves_typed_anonymous_refusal(
                 ))
             ));
         } else {
-            assert!(matches!(result, Err(owl_xml_codec::Error::Syntax(_))));
+            assert!(matches!(result, Err(owl_xml_codec::Error::Element(_))));
         }
     }
 }
@@ -417,7 +417,7 @@ async fn data_value_restrictions_reject_missing_misordered_and_excess_operands()
         );
         assert!(matches!(
             decoded(xml.as_bytes()).await,
-            Err(owl_xml_codec::Error::Syntax(_))
+            Err(owl_xml_codec::Error::Element(_))
         ));
     }
 }
@@ -494,7 +494,7 @@ async fn data_cardinalities_reject_missing_properties_and_extra_ranges() {
         );
         assert!(matches!(
             decoded(input.as_bytes()).await,
-            Err(owl_xml_codec::Error::Syntax(_))
+            Err(owl_xml_codec::Error::Element(_))
         ));
     }
 }

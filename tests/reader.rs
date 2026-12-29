@@ -3,7 +3,7 @@ mod common;
 use common::read_all;
 use std::num::NonZeroUsize;
 
-use iri_namespace::{ExpansionError, PrefixLabel};
+use iri_namespace::PrefixLabel;
 use iri_rfc3987::Iri;
 use owl_structural_model::{Axiom, ClassExpression, Entity, OntologyId};
 use owl_xml_codec::{Config, Error, OntologyEvent, OwlXmlReader, PrefixDeclarationError};
@@ -62,13 +62,13 @@ async fn checks_namespace_arity_and_unknown_prefixes() {
     ] {
         assert!(matches!(
             read_all(source.as_bytes(), &cfg).await,
-            Err(Error::Syntax(_))
+            Err(Error::Element(_))
         ));
     }
     let undeclared = r#"<Ontology xmlns="http://www.w3.org/2002/07/owl#"><Declaration><Class abbreviatedIRI="undeclared:C"/></Declaration></Ontology>"#;
     assert!(matches!(
         read_all(undeclared.as_bytes(), &cfg).await,
-        Err(Error::AbbreviatedIri(ExpansionError::UnknownPrefix { prefix })) if prefix == "undeclared"
+        Err(Error::Element(error)) if error.to_string().contains("declares the prefix \"undeclared\"")
     ));
 }
 
@@ -162,8 +162,7 @@ async fn unicode_abbreviations_enforce_distinct_prefix_and_local_boundaries() {
         );
         assert!(matches!(
             read_all(source.as_bytes(), &config()).await,
-            Err(Error::Prefix(PrefixDeclarationError::InvalidName(_))
-                | Error::AbbreviatedIri(ExpansionError::InvalidLocalName(_)))
+            Err(Error::Prefix(PrefixDeclarationError::InvalidName(_)) | Error::Element(_))
         ));
     }
 }
