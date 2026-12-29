@@ -13,6 +13,8 @@ use super::{
 };
 use crate::document::check_text;
 
+const XSD_STRING: &str = "http://www.w3.org/2001/XMLSchema#string";
+
 pub(super) struct Encoder<'p> {
     // bounded: one encoded event, capped by `WriteLimits::event_bytes`.
     pub(super) bytes: Vec<u8>,
@@ -24,6 +26,10 @@ pub(super) struct Encoder<'p> {
     pub(super) blank_scope: Option<Iri<String>>,
     pub(super) prefixes: &'p mut WriterPrefixes,
     pub(super) characters: &'p mut XmlCharacterCheck,
+    /// Leaves out the datatype of an `xsd:string`.
+    pub(super) has_plain_strings: bool,
+    /// Those it was left out for in this event.
+    pub(super) plain_strings: u64,
 }
 
 impl Encoder<'_> {
@@ -191,6 +197,11 @@ impl Encoder<'_> {
         check_text(v.lexical()).map_err(|_| WriteError::Unsupported("XML character"))?;
         self.append("<Literal")?;
         match v.metadata().facets() {
+            rdf_structural_model::LiteralFacets::None
+                if self.has_plain_strings && v.metadata().datatype().as_str() == XSD_STRING =>
+            {
+                self.plain_strings += 1;
+            }
             rdf_structural_model::LiteralFacets::None => {
                 self.iri_attribute("datatypeIRI", v.metadata().datatype())?
             }

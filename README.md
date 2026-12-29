@@ -335,6 +335,26 @@ last member and the end tag also go to `write_comments`, before `finish`.
 `write_empty_line` sets apart groups of axioms. It writes nothing where an empty
 line is already, so a program can ask for one before every group.
 
+## Plain text
+
+The writer gives every literal its type, also `xsd:string`. The OWL API, and so
+Protégé and ROBOT, leaves that one out, and `OwlXmlWriter::with_plain_strings` does
+the same:
+
+```xml
+<Literal datatypeIRI="http://www.w3.org/2001/XMLSchema#string">teapot</Literal>
+<Literal>teapot</Literal>
+```
+
+This is a choice, because the recommendations do not say that both are the same. The
+OWL/XML recommendation says nothing about a `Literal` without `datatypeIRI`, and its
+schema only makes the attribute optional. The structural specification has literals without a
+type and a language too, and there `"teapot"` stands for `"teapot@"^^rdf:PlainLiteral`: the
+same text, but structurally another literal. In RDF 1.1 both are an `xsd:string`.
+This reader and version 5 of the OWL API read both as `xsd:string`; version 4.5
+keeps them apart. `OwlXmlWriter::plain_strings` tells how many literals were written
+without their type.
+
 ## Long axioms
 
 The writer puts each axiom on one line, at the left edge.

@@ -29,6 +29,8 @@ impl Encoder<'_> {
                 blank_scope: self.blank_scope.take(),
                 prefixes: self.prefixes,
                 characters: &mut *self.characters,
+                has_plain_strings: self.has_plain_strings,
+                plain_strings: 0,
             };
             let written = axiom
                 .annotations()
@@ -36,9 +38,13 @@ impl Encoder<'_> {
                 .iter()
                 .try_for_each(|value| annotation.annotation(value, 1));
             let Encoder {
-                bytes, blank_scope, ..
+                bytes,
+                blank_scope,
+                plain_strings,
+                ..
             } = annotation;
             self.blank_scope = blank_scope;
+            self.plain_strings += plain_strings;
             written?;
             self.bytes.splice(close..close, bytes);
         }
