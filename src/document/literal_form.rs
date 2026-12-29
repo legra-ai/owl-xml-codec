@@ -4,7 +4,7 @@ use iri_rfc3987::Iri;
 use owl_structural_model::OwlLiteral;
 use rdf_structural_model::{LanguageTag, RDF_LANG_STRING, RDF_PLAIN_LITERAL};
 
-use crate::Error;
+use crate::{ElementProblem, Error, Excerpt};
 
 /// How the text of a `Literal` becomes a literal, by its `datatypeIRI` and
 /// `xml:lang`.
@@ -41,7 +41,12 @@ impl LiteralForm {
                 Ok(Self::Language(language))
             }
             Some(language) if !language.is_empty() => {
-                Err(Error::Syntax("literal datatype and language conflict"))
+                let datatype = datatype.as_ref().map_or("", |it| it.as_str());
+                Err(ElementProblem::LanguageAndDatatype {
+                    language: Excerpt::new(&language),
+                    datatype: Excerpt::new(datatype),
+                }
+                .into())
             }
             _ => Ok(datatype.map_or(Self::Text, Self::Typed)),
         }
@@ -51,11 +56,15 @@ impl LiteralForm {
     pub(super) fn literal(self, text: String) -> Result<OwlLiteral, Error> {
         match self {
             Self::Text => Ok(OwlLiteral::string(text)),
-            Self::Language(language) => LanguageTag::try_new(language)
-                .map(|language| OwlLiteral::language_tagged(text, language))
-                .map_err(|_| Error::Syntax("invalid language tag")),
-            Self::Typed(datatype) => OwlLiteral::typed(text, datatype)
-                .map_err(|_| Error::Syntax("invalid typed literal metadata")),
+            Self::Language(language) => {
+                let shown = Excerpt::new(&language);
+                LanguageTag::try_new(language)
+                    .map(|language| OwlLiteral::language_tagged(text, language))
+                    .map_err(|_| ElementProblem::LanguageTag(shown).into())
+            }
+            Self::Typed(datatype) => {
+                OwlLiteral::typed(text, datatype).map_err(|_| ElementProblem::NoLanguage.into())
+            }
             Self::PlainLiteral => Ok(OwlLiteral::from_plain_literal_without_language(text)?),
         }
     }

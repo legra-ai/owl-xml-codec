@@ -85,7 +85,7 @@ async fn rejects_under_arity_and_wrong_operand_elements() {
             if wrong_element {
                 matches!(result, Err(Error::UnsupportedElement { .. }))
             } else {
-                matches!(result, Err(Error::Syntax(_)))
+                matches!(result, Err(Error::Element(_)))
             },
             "{axiom}: {result:?}"
         );

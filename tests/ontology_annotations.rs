@@ -8,7 +8,8 @@ use owl_structural_model::{
     Annotation, AnnotationValue, AxiomAnnotations, BlankNodeId, OwlLiteral,
 };
 use owl_xml_codec::{
-    Config, Error, OntologyEvent, OwlXmlReader, OwlXmlWriter, WriteError, WriteLimits,
+    Config, ElementProblem, Error, OntologyEvent, OwlXmlReader, OwlXmlWriter, WriteError,
+    WriteLimits,
 };
 use tokio::io::{AsyncWriteExt, duplex};
 
@@ -125,7 +126,7 @@ async fn rejects_ontology_annotations_and_imports_out_of_order() {
         let (events, result) = read_until_error(source.as_bytes(), &config()).await;
         assert!(matches!(
             result,
-            Err(Error::Syntax("out-of-order ontology member"))
+            Err(Error::Element(error)) if error.problem == ElementProblem::TooLate
         ));
         assert_eq!(events.len(), 2);
     }

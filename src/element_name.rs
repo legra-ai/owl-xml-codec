@@ -41,7 +41,7 @@ impl fmt::Display for ElementName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.text)?;
         if self.is_cut {
-            f.write_str("...")?;
+            f.write_str("…")?;
         }
         Ok(())
     }

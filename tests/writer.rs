@@ -95,7 +95,7 @@ async fn rejects_order_prefix_and_limit_violations_before_output() {
     ));
     assert!(matches!(
         writer.write_event(&prefix("bad.", "urn:ex:")).await,
-        Err(WriteError::Prefix(PrefixDeclarationError::InvalidName(name))) if name == "bad."
+        Err(WriteError::Prefix(PrefixDeclarationError::InvalidName(name))) if name.as_str() == "bad."
     ));
     // Raw ampersands fit, but the required XML escapes do not.
     let over_budget = format!("urn:{}:", "&".repeat(20));

@@ -67,7 +67,7 @@ async fn domain_and_range_require_one_property_followed_by_one_class() {
             format!(r#"<Ontology xmlns="http://www.w3.org/2002/07/owl#">{text}</Ontology>"#);
         let (events, result) =
             read_until_error(input.as_bytes(), &Config::new(iri("urn:base"), n(4096))).await;
-        assert!(matches!(result, Err(Error::Syntax(_))), "{result:?}");
+        assert!(matches!(result, Err(Error::Element(_))), "{result:?}");
         assert!(matches!(events.as_slice(), [OntologyEvent::Ontology(_)]));
     }
 }

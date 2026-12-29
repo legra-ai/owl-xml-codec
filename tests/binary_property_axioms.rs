@@ -126,7 +126,7 @@ async fn rejects_wrong_arity_and_wrong_element_before_emission() {
             format!(r#"<Ontology xmlns="http://www.w3.org/2002/07/owl#">{axiom}</Ontology>"#);
         let (events, result) = read_until_error(input.as_bytes(), &config()).await;
         assert!(
-            matches!(result, Err(Error::Syntax(_))),
+            matches!(result, Err(Error::Element(_))),
             "{axiom}: {result:?}"
         );
         assert!(matches!(events.as_slice(), [OntologyEvent::Ontology(_)]));

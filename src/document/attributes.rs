@@ -9,7 +9,7 @@ use smallvec::SmallVec;
 use super::frame::*;
 use xml_input::Doctype;
 
-use crate::{Error, prefix_table::NcName};
+use crate::{ElementProblem, Error, Excerpt, prefix_table::NcName};
 
 /// The expanded name of an OWL/XML attribute; the names the codec reads
 /// are told apart without comparing text again.
@@ -44,6 +44,24 @@ impl<'a> AttributeName<'a> {
             "cardinality" => Self::Cardinality,
             "nodeID" => Self::NodeId,
             other => Self::Other(other),
+        }
+    }
+
+    const fn as_str(self) -> &'a str {
+        match self {
+            Self::Iri => "IRI",
+            Self::AbbreviatedIri => "abbreviatedIRI",
+            Self::DatatypeIri => "datatypeIRI",
+            Self::OntologyIri => "ontologyIRI",
+            Self::VersionIri => "versionIRI",
+            Self::Name => "name",
+            Self::Facet => "facet",
+            Self::Cardinality => "cardinality",
+            Self::NodeId => "nodeID",
+            Self::XmlBase => "xml:base",
+            Self::XmlLang => "xml:lang",
+            Self::XsiSchemaLocation => "xsi:schemaLocation",
+            Self::Other(name) => name,
         }
     }
 }
@@ -108,9 +126,9 @@ impl<'a> Attributes<'a> {
     /// Refuse another attribute beside `prefixed` ones when there are as many
     /// as there are names.
     #[cold]
-    fn check_count(&self, prefixed: usize) -> Result<(), Error> {
+    fn check_count(&self, prefixed: usize, name: &str) -> Result<(), Error> {
         if self.entries.len() + prefixed >= Self::MAX_NAMES {
-            return Err(Error::Unsupported("attribute"));
+            return Err(ElementProblem::UnknownAttribute(Excerpt::new(name)).into());
         }
         Ok(())
     }
@@ -136,7 +154,7 @@ impl<'a> Attributes<'a> {
         let mut attributes = element.attributes();
         attributes.with_checks(false);
         for attr in attributes {
-            let attr = attr.map_err(|_| Error::Syntax("invalid XML attribute"))?;
+            let attr = attr.map_err(|_| ElementProblem::InvalidTag)?;
             let mut added = 0;
             let value = if let Some(entities) = entities {
                 added = entities.added_bytes(&attr.value);
@@ -157,14 +175,20 @@ impl<'a> Attributes<'a> {
             let form = KeyForm::of(attr.key);
             if let KeyForm::Binding(prefix) = form {
                 if bindings.contains(&attr.key) {
-                    return Err(Error::Syntax("invalid XML attribute"));
+                    return Err(ElementProblem::RepeatedAttribute(Excerpt::new(
+                        attr.key.into_inner(),
+                    ))
+                    .into());
                 }
                 bindings.push(attr.key);
                 self.added_to_namespaces += added;
                 if let PrefixDeclaration::Named(name) = prefix
                     && (!NcName::is_valid(name) || value.is_empty())
                 {
-                    return Err(Error::Syntax("invalid prefixed namespace binding"));
+                    return Err(ElementProblem::NamespaceDeclaration(Excerpt::new(
+                        attr.key.into_inner(),
+                    ))
+                    .into());
                 }
                 // The tokenizer's namespace reader installs raw values. Open
                 // an empty scope and install normalized declarations before
@@ -183,17 +207,23 @@ impl<'a> Attributes<'a> {
                 // namespace does not apply to attributes.
                 let name = AttributeName::unprefixed(local);
                 if self.entries.iter().any(|entry| entry.name == name) {
-                    return Err(Error::Syntax("invalid XML attribute"));
+                    return Err(ElementProblem::RepeatedAttribute(Excerpt::new(
+                        attr.key.into_inner(),
+                    ))
+                    .into());
                 }
                 // Names that differ and are known cannot exceed the number.
                 if matches!(name, AttributeName::Other(_)) {
-                    self.check_count(prefixed.len())?;
+                    self.check_count(prefixed.len(), local)?;
                 }
                 self.entries.push(Attribute { name, value });
             } else {
-                self.check_count(prefixed.len())?;
+                self.check_count(prefixed.len(), attr.key.into_inner())?;
                 if prefixed.iter().any(|(key, _)| *key == attr.key) {
-                    return Err(Error::Syntax("invalid XML attribute"));
+                    return Err(ElementProblem::RepeatedAttribute(Excerpt::new(
+                        attr.key.into_inner(),
+                    ))
+                    .into());
                 }
                 prefixed.push((attr.key, value));
             }
@@ -201,7 +231,9 @@ impl<'a> Attributes<'a> {
         for (key, value) in prefixed.drain(..) {
             let name = Self::expanded_name(resolver, key)?;
             if self.entries.iter().any(|entry| entry.name == name) {
-                return Err(Error::Syntax("duplicate expanded attribute name"));
+                return Err(
+                    ElementProblem::RepeatedAttribute(Excerpt::new(key.into_inner())).into(),
+                );
             }
             self.entries.push(Attribute { name, value });
         }
@@ -227,7 +259,10 @@ impl<'a> Attributes<'a> {
             ResolveResult::Bound(namespace) if namespace.0 == XSI && local == "schemaLocation" => {
                 AttributeName::XsiSchemaLocation
             }
-            _ => return Err(Error::Unsupported("namespaced attribute")),
+            _ => {
+                let name = Excerpt::new(name.into_inner());
+                return Err(ElementProblem::UnsupportedAttribute(name).into());
+            }
         })
     }
 
@@ -247,19 +282,32 @@ impl<'a> Attributes<'a> {
         Some(self.entries.swap_remove(at).value)
     }
 
-    pub(super) fn required(&mut self, key: AttributeName<'_>) -> Result<Cow<'a, str>, Error> {
+    pub(super) fn required(&mut self, key: AttributeName<'static>) -> Result<Cow<'a, str>, Error> {
         let Some(value) = self.remove(key) else {
-            return Err(Error::Syntax("missing required attribute"));
+            return Err(ElementProblem::MissingAttribute(key.as_str()).into());
         };
         Ok(value)
     }
 
+    #[inline]
     pub(super) fn exhausted(self) -> Result<(), Error> {
-        if self.entries.is_empty() {
-            Ok(())
-        } else {
-            Err(Error::Unsupported("attribute"))
+        match self.entries.first() {
+            None => Ok(()),
+            Some(attribute) => Err(Self::unexpected(attribute.name)),
         }
+    }
+
+    /// The error for an attribute that nothing has read.
+    #[cold]
+    fn unexpected(name: AttributeName<'_>) -> Error {
+        let shown = Excerpt::new(name.as_str());
+        match name {
+            AttributeName::XmlLang | AttributeName::XsiSchemaLocation => {
+                ElementProblem::UnsupportedAttribute(shown)
+            }
+            _ => ElementProblem::UnknownAttribute(shown),
+        }
+        .into()
     }
 }
 
@@ -272,14 +320,14 @@ pub(crate) fn check_text(text: &str) -> Result<(), Error> {
     // surrogates (which `str` cannot hold) and U+FFFE / U+FFFF, encoded
     // as EF BF BE / EF BF BF. Every other scalar value is allowed.
     let bytes = text.as_bytes();
-    let invalid = bytes.iter().enumerate().any(|(at, &byte)| match byte {
+    let invalid = bytes.iter().enumerate().position(|(at, &byte)| match byte {
         b'\t' | b'\n' | b'\r' => false,
         0..0x20 => true,
         0xEF => bytes.get(at + 1) == Some(&0xBF) && matches!(bytes.get(at + 2), Some(0xBE | 0xBF)),
         _ => false,
     });
-    if invalid {
-        return Err(Error::Syntax("invalid XML 1.0 character"));
+    if let Some(character) = invalid.and_then(|at| text[at..].chars().next()) {
+        return Err(Error::Character(character));
     }
     Ok(())
 }

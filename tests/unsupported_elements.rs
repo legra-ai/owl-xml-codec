@@ -67,5 +67,5 @@ async fn a_long_name_is_cut_between_characters() {
     let long = format!("{}\u{e9}{}", &whole[1..], "b".repeat(100_000));
     let (name, _, text) = refused(&format!("<{long}/>")).await;
     assert_eq!((name.as_str(), name.is_cut()), (&whole[1..], true));
-    assert!(text.contains(&format!("<{}...>", &whole[1..])), "{text}");
+    assert!(text.contains(&format!("<{}…>", &whole[1..])), "{text}");
 }

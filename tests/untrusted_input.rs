@@ -142,7 +142,7 @@ async fn many_declarations_end_at_their_limit() {
     attributes.push('>');
     assert!(matches!(
         error(&attributes, config()).await,
-        Error::Unsupported("attribute")
+        Error::Element(_)
     ));
 }
 

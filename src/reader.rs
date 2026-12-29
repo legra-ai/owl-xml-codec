@@ -18,7 +18,7 @@ use crate::buffers::ReaderBuffers;
 use crate::document::{Machine, check_text};
 use crate::event_input::EventInput;
 use crate::indent::Indent;
-use crate::{Config, Error, Occurrences, OntologyEvent};
+use crate::{Config, Error, Excerpt, Occurrences, OntologyEvent};
 
 pub use owl_api_readings::IriReadings;
 
@@ -296,7 +296,9 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
                     Some(entities) => machine.complete(entities, element)?,
                     None => element,
                 };
-                machine.start(&mut self.namespaces, &element, self.entities.as_ref())?;
+                machine
+                    .start(&mut self.namespaces, &element, self.entities.as_ref())
+                    .map_err(|error| error.about(element.name().0))?;
             }
             Event::Empty(element) => {
                 if machine.starts_event() {
@@ -307,10 +309,14 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
                     Some(entities) => machine.complete(entities, element)?,
                     None => element,
                 };
-                machine.empty(&mut self.namespaces, &element, self.entities.as_ref())?;
+                machine
+                    .empty(&mut self.namespaces, &element, self.entities.as_ref())
+                    .map_err(|error| error.about(element.name().0))?;
             }
-            Event::End(_) => {
-                machine.end(&mut self.namespaces)?;
+            Event::End(element) => {
+                machine
+                    .end(&mut self.namespaces)
+                    .map_err(|error| error.about(element.name().0))?;
             }
             Event::Text(value) => {
                 check_text(value.as_ref())?;
@@ -319,15 +325,21 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
             Event::CData(value) => {
                 check_text(value.as_ref())?;
                 if !machine.in_text() {
-                    return Err(Error::Syntax("CDATA outside text value"));
+                    return Err(machine.stray_text(&value));
                 }
                 machine.append(&value.xml10_content())?;
             }
             Event::GeneralRef(value) => {
+                let character = value.resolve_char_ref()?;
                 if !machine.in_text() {
-                    return Err(Error::Syntax("entity reference outside text value"));
+                    return Err(match character {
+                        Some(it) => machine.stray_text(it.encode_utf8(&mut [0; 4])),
+                        None => Error::EntityBetweenElements {
+                            name: Excerpt::new(value.as_ref()),
+                        },
+                    });
                 }
-                if let Some(c) = value.resolve_char_ref()? {
+                if let Some(c) = character {
                     machine.append(c.encode_utf8(&mut [0; 4]))?;
                 } else {
                     let name = value.as_ref();
@@ -375,7 +387,11 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
                 self.standalone =
                     matches!(value.standalone(), Some(Ok(value)) if value.as_ref() == "yes");
             }
-            Event::Decl(_) => return Err(Error::Syntax("unexpected XML event")),
+            Event::Decl(_) => {
+                return Err(Error::Syntax(
+                    "<?xml ...?> can only stand once, at the start of the document",
+                ));
+            }
             Event::DocType(value) => {
                 if self.root_started || self.entities.is_some() {
                     return Err(Error::Syntax("DOCTYPE must occur once before the root"));
@@ -397,7 +413,10 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
                 self.comments.event(EventRole::End, false);
                 self.state = State::Complete;
             }
-            Event::Eof => return Err(Error::Syntax("missing or incomplete Ontology root")),
+            Event::Eof if machine.root_found => {
+                return Err(Error::Syntax("the document ends before its </Ontology>"));
+            }
+            Event::Eof => return Err(Error::Syntax("the document has no <Ontology>")),
         }
         self.report_readings()
     }

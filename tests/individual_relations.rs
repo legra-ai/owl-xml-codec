@@ -79,7 +79,7 @@ async fn rejects_under_arity_and_excess_operands() {
                 Err(owl_xml_codec::Error::IndividualOperandLimit { limit: 1024 })
             ));
         } else {
-            assert!(matches!(result, Err(owl_xml_codec::Error::Syntax(_))));
+            assert!(matches!(result, Err(owl_xml_codec::Error::Element(_))));
         }
     }
 }

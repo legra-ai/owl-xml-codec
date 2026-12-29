@@ -3,7 +3,7 @@
 use std::num::NonZeroUsize;
 use xml_input::DoctypeError;
 
-use iri_namespace::{ExpansionError, PrefixLabel};
+use iri_namespace::PrefixLabel;
 use iri_rfc3987::Iri;
 use owl_structural_model::{Annotation, Axiom, OntologyId};
 
@@ -11,8 +11,10 @@ mod budget;
 mod buffers;
 mod commented;
 mod document;
+mod element_error;
 mod element_name;
 mod event_input;
+mod excerpt;
 mod indent;
 mod next_event;
 mod open;
@@ -22,7 +24,9 @@ mod text_budget;
 mod writer;
 
 pub use buffers::ReaderBuffers;
+pub use element_error::{AbbreviationProblem, ElementError, ElementProblem};
 pub use element_name::ElementName;
+pub use excerpt::Excerpt;
 pub use memory_budget::reader::{MemoryBudget, MemoryBudgetError};
 pub use owl_structural_model::{Comment, CommentPlace, EventComments, EventNumber, Occurrences};
 pub use prefix_table::PrefixDeclarationError;
@@ -30,6 +34,8 @@ pub use rdf_structural_model::DocumentPosition;
 pub use reader::{IriReadings, OwlXmlReader};
 pub use writer::{OwlXmlWriter, WriteError, WriteLimits};
 pub use xml_input::{CharacterEncoding, EncodingError};
+
+use excerpt::Shortened;
 
 /// Initial document base and independent input and state budgets.
 #[derive(Clone, Debug)]
@@ -248,8 +254,38 @@ pub enum Error {
     BaseLimit { limit: usize },
     #[error(transparent)]
     Prefix(#[from] PrefixDeclarationError),
-    #[error("invalid OWL/XML abbreviated IRI: {0}")]
-    AbbreviatedIri(#[source] ExpansionError),
+    /// An element of the document that OWL/XML does not allow as it is.
+    #[error(transparent)]
+    Element(#[from] Box<ElementError>),
+    /// Text that is in no element that has text.
+    #[error(
+        "{}: {text}",
+        if *.is_before_root {
+            "the document does not start with an element of XML but with text"
+        } else {
+            "there is text between the elements"
+        }
+    )]
+    StrayText {
+        /// The text.
+        text: Excerpt,
+        /// Whether it is above the ontology.
+        is_before_root: bool,
+    },
+    /// The reader supports references to entities only within texts and
+    /// attributes. XML allows elements in an entity.
+    #[error(
+        "the entity &{};, which stands between the elements, is not supported; write its \
+         content there",
+        .name.unquoted()
+    )]
+    EntityBetweenElements {
+        /// The name of the entity.
+        name: Excerpt,
+    },
+    /// XML 1.0 does not have this character.
+    #[error("a document in XML cannot have the character U+{:04X}", u32::from(*.0))]
+    Character(char),
     #[error("OWL/XML class axiom exceeds {limit} list operands")]
     ClassOperandLimit { limit: usize },
     #[error("OWL/XML individual list exceeds {limit} operands")]
@@ -282,8 +318,9 @@ pub enum Error {
     #[error("the configured blank-node scope exceeds the {limit}-byte event budget")]
     BlankNodeScopeLimit { limit: usize },
     /// A valid relative IRI where no base is in force. Give one to
-    /// [`Config::new`] or set `xml:base` in the document.
-    #[error("relative IRI <{reference}> without a base")]
+    /// [`Config::new`] or set `xml:base` in the document. The message shortens a
+    /// long IRI.
+    #[error("relative IRI <{}> without a base", Shortened(reference))]
     RelativeIri {
         /// The IRI as the document has it, with its entities expanded.
         reference: Box<str>,

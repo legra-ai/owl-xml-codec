@@ -3,7 +3,7 @@
 use iri_rfc3987::{Iri, IriRef};
 
 use super::attributes::xml_space;
-use crate::Error;
+use crate::{ElementProblem, Error};
 
 /// What relative IRIs resolve against, or nothing.
 pub(crate) struct Base {
@@ -37,7 +37,7 @@ impl Base {
             return Ok(absolute.to_owned());
         }
         let parsed =
-            IriRef::parse(reference).map_err(|_| Error::Syntax("invalid IRI reference"))?;
+            IriRef::parse(reference).map_err(|error| ElementProblem::iri(reference, &error))?;
         let Some(base) = &self.iri else {
             return Err(Error::RelativeIri {
                 reference: reference.into(),

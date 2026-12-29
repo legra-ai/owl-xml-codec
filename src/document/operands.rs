@@ -7,7 +7,7 @@ use super::attributes::*;
 use super::bases::Base;
 use super::frame::*;
 use super::terms::Terms;
-use crate::{Error, prefix_table::NcName};
+use crate::{ElementProblem, Error, Excerpt, prefix_table::NcName};
 
 pub(super) fn class_expression(
     tag: &str,
@@ -79,11 +79,11 @@ fn cardinality_attribute(raw: &str) -> Result<Cardinality, Error> {
     // XML Schema whitespace collapse permits surrounding XML whitespace.
     // Internal whitespace is still outside the integer lexical grammar.
     let value = raw.trim_matches(xml_space);
+    let invalid = || ElementProblem::Cardinality(Excerpt::new(value));
     let digits = value.strip_prefix(['+', '-']).unwrap_or(value);
-    let cardinality = Cardinality::try_new(digits)
-        .map_err(|_| Error::Syntax("invalid nonnegative cardinality"))?;
+    let cardinality = Cardinality::try_new(digits).map_err(|_| invalid())?;
     if value.starts_with('-') && cardinality.as_str() != "0" {
-        return Err(Error::Syntax("invalid nonnegative cardinality"));
+        return Err(invalid().into());
     }
     Ok(cardinality)
 }
@@ -104,7 +104,7 @@ pub(super) fn data_range_frame(
         "DataComplementOf" => Ok(Kind::CompoundRange(BooleanOperator::Complement, Vec::new())),
         "DataOneOf" => Ok(Kind::DataEnumeration(Vec::new())),
         "DatatypeRestriction" => Ok(Kind::DatatypeRestriction(None, Vec::new())),
-        _ => Err(Error::Syntax("expected data range operand")),
+        _ => Err(Error::misplaced("a data range")),
     }
 }
 
@@ -118,7 +118,7 @@ pub(super) fn individual_frame(
     let individual = match tag {
         "NamedIndividual" => Individual::Named(terms.entity_iri(attrs, base)?),
         "AnonymousIndividual" => Individual::Anonymous(scoped_blank(attrs, terms, scope)?),
-        _ => return Err(Error::Syntax("expected individual")),
+        _ => return Err(Error::misplaced("an individual")),
     };
     Ok(Kind::Individual(individual))
 }
@@ -136,11 +136,11 @@ fn scoped_blank(
     // has an `NCName`.
     let label = label.strip_prefix("_:").unwrap_or(&label);
     if !NcName::is_valid(label) {
-        return Err(Error::Syntax("nodeID must be an XML NCName"));
+        return Err(ElementProblem::NodeId(Excerpt::new(label)).into());
     }
     terms.text.charge(scope.as_str().len() + label.len())?;
     BlankNodeId::try_new(scope.clone(), label.to_owned())
-        .map_err(|_| Error::Syntax("invalid anonymous nodeID"))
+        .map_err(|_| ElementProblem::NodeId(Excerpt::new(label)).into())
 }
 
 pub(super) fn annotation_value_frame(
@@ -157,7 +157,9 @@ pub(super) fn annotation_value_frame(
         "AnonymousIndividual" => Ok(Kind::AnnotationValue(AnnotationValue::AnonymousIndividual(
             scoped_blank(attrs, terms, blank_node_scope)?,
         ))),
-        _ => Err(Error::Syntax("annotation value required")),
+        _ => Err(Error::misplaced(
+            "an IRI, AbbreviatedIRI, AnonymousIndividual or Literal",
+        )),
     }
 }
 
@@ -170,6 +172,6 @@ pub(super) fn property_expression(
     match tag {
         "ObjectInverseOf" => Ok(Kind::InverseProperty(None)),
         "ObjectProperty" => terms.entity_iri(attrs, base).map(Kind::NamedProperty),
-        _ => Err(Error::Syntax("expected object property expression")),
+        _ => Err(Error::misplaced("an object property")),
     }
 }

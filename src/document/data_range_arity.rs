@@ -7,10 +7,15 @@
 
 use owl_structural_model::{DataArity, DataRange, OperandSet};
 
-use crate::Error;
+use crate::{ElementProblem, Error};
 
-const UNARY_ONLY_RANGE: &str = "a data range of arity equal to the number of data properties (DataOneOf and \
-     DatatypeRestriction are unary)";
+/// The error for a range of single values below more than one property.
+fn unary(arity: DataArity) -> Error {
+    ElementProblem::UnaryDataRange {
+        properties: arity.get(),
+    }
+    .into()
+}
 
 /// Lift a range parsed as unary to the arity of its restriction.
 pub(super) trait DataRangeArity: Sized {
@@ -21,7 +26,7 @@ pub(super) trait DataRangeArity: Sized {
 impl DataRangeArity for DataRange {
     fn at_property_count(self, properties: usize) -> Result<Self, Error> {
         let arity = DataArity::try_new(properties)
-            .map_err(|_| Error::Syntax("at least one data property"))?;
+            .map_err(|_| Error::too_few("data properties", 1, properties))?;
         if arity.is_unary() {
             return Ok(self);
         }
@@ -37,18 +42,19 @@ impl LiftArity for DataRange {
     fn lift(self, arity: DataArity) -> Result<Self, Error> {
         match self {
             Self::Datatype(datatype) => {
-                Self::nary_datatype(datatype, arity).map_err(|_| Error::Syntax(UNARY_ONLY_RANGE))
+                Self::nary_datatype(datatype, arity).map_err(|_| unary(arity))
             }
             Self::NaryDatatype { .. } if self.arity() == arity => Ok(self),
             Self::DataIntersectionOf(operands) => {
                 Self::data_intersection_of(lift_operands(operands, arity)?)
-                    .map_err(|_| Error::Syntax(UNARY_ONLY_RANGE))
+                    .map_err(|_| unary(arity))
             }
-            Self::DataUnionOf(operands) => Self::data_union_of(lift_operands(operands, arity)?)
-                .map_err(|_| Error::Syntax(UNARY_ONLY_RANGE)),
+            Self::DataUnionOf(operands) => {
+                Self::data_union_of(lift_operands(operands, arity)?).map_err(|_| unary(arity))
+            }
             Self::DataComplementOf(operand) => Ok(Self::data_complement_of(operand.lift(arity)?)),
             Self::NaryDatatype { .. } | Self::DataOneOf(_) | Self::DatatypeRestriction { .. } => {
-                Err(Error::Syntax(UNARY_ONLY_RANGE))
+                Err(unary(arity))
             }
         }
     }
