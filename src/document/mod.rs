@@ -8,6 +8,7 @@ mod data_range_arity;
 mod element_names;
 mod frame;
 mod intern_table;
+mod literal_form;
 mod machine;
 mod machine_buffers;
 mod operands;

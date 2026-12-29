@@ -26,7 +26,7 @@ fn literal(attributes: &str, text: &str) -> String {
 }
 
 const STRING: &str = " datatypeIRI=\"http://www.w3.org/2001/XMLSchema#string\"";
-const PLAIN: &str = " datatypeIRI=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#PlainLiteral\"";
+const NAME: &str = " datatypeIRI=\"http://www.w3.org/2001/XMLSchema#Name\"";
 const TOKEN: &str = " datatypeIRI=\"http://www.w3.org/2001/XMLSchema#token\"";
 const LANGUAGE: &str = " xml:lang=\"en\"";
 
@@ -44,7 +44,7 @@ fn typed() -> String {
     document([
         literal(STRING, "teapot"),
         literal(STRING, ""),
-        literal(PLAIN, "teapot@"),
+        literal(NAME, "teapot"),
         literal(TOKEN, "teapot"),
         literal(LANGUAGE, "teapot"),
     ])
@@ -75,7 +75,7 @@ async fn only_an_xsd_string_loses_its_type_and_reads_back_the_same() {
     let plain = document([
         literal("", "teapot"),
         literal("", ""),
-        literal(PLAIN, "teapot@"),
+        literal(NAME, "teapot"),
         literal(TOKEN, "teapot"),
         literal(LANGUAGE, "teapot"),
     ]);

@@ -74,7 +74,6 @@ async fn literal_lexical_metadata_and_blank_scope_survive() {
 #[tokio::test]
 async fn malformed_annotation_values_fail_without_axiom_emission() {
     for value in [
-        "<Literal xml:lang=\"\">x</Literal>",
         "<Literal xml:lang=\"en\" datatypeIRI=\"urn:type\">x</Literal>",
         "<Literal datatypeIRI=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#langString\">x</Literal>",
         "<IRI>urn:v</IRI><IRI>urn:extra</IRI>",

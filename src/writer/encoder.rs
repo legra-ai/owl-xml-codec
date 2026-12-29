@@ -4,8 +4,9 @@ use iri_namespace::IriPlace;
 use iri_rfc3987::Iri;
 use owl_structural_model::{
     Annotation, AnnotationValue, BlankNodeId, ClassExpression, EntityKind, Individual,
-    ObjectPropertyExpression,
+    ObjectPropertyExpression, OwlLiteral,
 };
+use rdf_structural_model::RDF_PLAIN_LITERAL;
 
 use super::{
     limits::WriteError, node_id::NodeId, prefixes::WriterPrefixes,
@@ -190,10 +191,15 @@ impl Encoder<'_> {
         self.append("\"/>")
     }
 
-    pub(super) fn literal(
-        &mut self,
-        v: &owl_structural_model::OwlLiteral,
-    ) -> Result<(), WriteError> {
+    pub(super) fn literal(&mut self, v: &OwlLiteral) -> Result<(), WriteError> {
+        // OWL 2 has other ways to write what such a literal says.
+        let plain;
+        let v = if v.metadata().datatype().as_str() == RDF_PLAIN_LITERAL {
+            plain = OwlLiteral::from_plain_literal(v.lexical());
+            &plain
+        } else {
+            v
+        };
         check_text(v.lexical()).map_err(|_| WriteError::Unsupported("XML character"))?;
         self.append("<Literal")?;
         match v.metadata().facets() {

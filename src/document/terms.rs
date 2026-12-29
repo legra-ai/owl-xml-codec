@@ -7,6 +7,7 @@ use super::attributes::{AttributeName, Attributes, xml_space};
 use super::bases::Base;
 use super::frame::{Kind, TextKind};
 use super::intern_table::InternTable;
+use super::literal_form::LiteralForm;
 use super::owl_api::OwlApi;
 use crate::{Config, Error, prefix_table::PrefixTable, text_budget::TextBudget};
 
@@ -174,12 +175,7 @@ impl Terms {
             .remove(AttributeName::XmlLang)
             .map(|value| value.into_owned());
         self.text.charge(language.as_ref().map_or(0, String::len))?;
-        if datatype.is_some() && language.is_some() {
-            return Err(Error::Syntax("literal datatype and language conflict"));
-        }
-        Ok(Kind::TextValue(
-            TextKind::Literal { datatype, language },
-            String::new(),
-        ))
+        let form = LiteralForm::new(datatype, language)?;
+        Ok(Kind::TextValue(TextKind::Literal(form), String::new()))
     }
 }

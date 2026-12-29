@@ -292,6 +292,10 @@ pub enum Error {
     /// [`OwlXmlReader::with_owl_api_readings`] chose to stop.
     #[error("{0}")]
     IriReadings(Box<IriReadings>),
+    /// A `Literal` with the datatype `rdf:PlainLiteral` and without
+    /// `xml:lang` ends as one with a language does: `pl@fr`.
+    #[error("{0}; give the Literal an xml:lang, also an empty one, or another datatypeIRI")]
+    PlainLiteral(#[from] rdf_structural_model::AmbiguousPlainLiteral),
     #[error("invalid OWL/XML: {0}")]
     Syntax(&'static str),
     /// An element in the namespace of OWL that is not one of OWL 2 at this

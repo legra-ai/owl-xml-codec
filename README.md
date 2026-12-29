@@ -355,6 +355,45 @@ This reader and version 5 of the OWL API read both as `xsd:string`; version 4.5
 keeps them apart. `OwlXmlWriter::plain_strings` tells how many literals were written
 without their type.
 
+## `rdf:PlainLiteral`
+
+Versions of the OWL API before 4.5 write a text like this, with or without a language:
+
+```xml
+<Literal datatypeIRI="http://www.w3.org/1999/02/22-rdf-syntax-ns#PlainLiteral">teapot</Literal>
+<Literal xml:lang="en" datatypeIRI="http://www.w3.org/1999/02/22-rdf-syntax-ns#PlainLiteral">teapot</Literal>
+```
+
+The reader gives `"teapot"` and `"teapot"@en`, the same as without the datatype, and the
+writer never writes this datatype for a literal. So `"teapot"` is one literal, however it was
+written. The datatype itself, such as the range of a property, stays.
+
+| `datatypeIRI` | `xml:lang` | Text | Literal |
+| --- | --- | --- | --- |
+| `rdf:PlainLiteral` | `en` | `teapot` | `"teapot"@en` |
+| `rdf:PlainLiteral` | none | `teapot` | `"teapot"` |
+| `rdf:PlainLiteral` | none | `jane.doe@example.com` | `"jane.doe@example.com"` |
+| `rdf:PlainLiteral` | none | `pl@fr` or `teapot@` | `Error::PlainLiteral` |
+| `rdf:PlainLiteral` | empty | any | the text, without a language |
+| `rdf:langString` | `en` | `teapot` | `"teapot"@en` |
+| any other | `en` | any | an error |
+
+`pl@fr` is an error because it has two readings. By the
+[specification of the datatype](https://www.w3.org/TR/rdf-plain-literal/#Definition_of_the_rdf:PlainLiteral_Datatype)
+it is the text `pl` in French; from the OWL API it is all text. Give such a literal an
+`xml:lang`, also an empty one, or another datatype.
+
+By that specification each text of this datatype has an `@`, and a language tag or nothing
+after the last one. So `teapot` and the address are not valid; the reader accepts them because
+programs write them. The OWL/XML recommendation says nothing about a `Literal` with
+`xml:lang` and without `datatypeIRI`, or with both. Its schema
+([§3.4](https://www.w3.org/TR/owl2-xml-serialization/#The_XML_Schema)) allows all of these, and
+its elements mirror the structural specification, where `"teapot"@en` stands for
+`"teapot@en"^^rdf:PlainLiteral`
+([§5.7](https://www.w3.org/TR/owl2-syntax/#Literals)).
+An empty `xml:lang` means that there is no language, as in
+[XML](https://www.w3.org/TR/xml/#sec-lang-tag).
+
 ## Long axioms
 
 The writer puts each axiom on one line, at the left edge.
