@@ -29,7 +29,8 @@ pub struct IriReadings {
     /// The IRI as the document has it, with its entities expanded: `/Teapot`,
     /// or `ex:Teapot` for a name whose prefix has a relative namespace.
     pub written: String,
-    /// What it means by the W3C recommendation, which is in the event.
+    /// What it means by the W3C recommendation. That is in the event with
+    /// [`RelativeIris::W3c`].
     pub resolved: Iri<String>,
     /// What the OWL API makes of it. That can be relative, or no IRI at all.
     pub owl_api: String,
