@@ -4,9 +4,9 @@ version = 4
 
 [[package]]
 name = "async-fs-io"
-version = "0.2.28"
+version = "0.2.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e901a724a9fd2aa266ab483043db8bab67a718e484e0342d6ed281580eb6563"
+checksum = "083dfce37a8493249b7b57c1c7e3f17757f37cb1b9509e81ba40874de2a6746a"
 dependencies = [
  "fs2",
  "tempfile",
@@ -257,9 +257,9 @@ dependencies = [
 
 [[package]]
 name = "iri-namespace"
-version = "0.2.53"
+version = "0.2.54"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "12515443a77518fcdf8434acddbbc538aaabda9490350a5e572e26880be9feb3"
+checksum = "be192f6351945ad2fe8afdd597129da8a39a60bce5cf9c2044490539aff618c7"
 dependencies = [
  "borrow-or-share",
  "iri-rfc3987",
@@ -360,9 +360,9 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "owl-structural-model"
-version = "2.3.62"
+version = "2.3.63"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d1d23be182e2fb93ba4c80cebd2789d0469ee72ad5c47606485558968d1876d7"
+checksum = "e4e3544ef516d2e677096b10a8f8da75f0041683357dafe2983cd74e12e68e6a"
 dependencies = [
  "futures-core",
  "hashbrown 0.17.2",
@@ -418,7 +418,7 @@ dependencies = [
  "oxiri",
  "oxrdf",
  "ryu-js",
- "thiserror 2.0.26",
+ "thiserror 1.0.69",
 ]
 
 [[package]]
@@ -430,7 +430,7 @@ dependencies = [
  "oxilangtag",
  "oxiri",
  "rand",
- "thiserror 2.0.26",
+ "thiserror 1.0.69",
 ]
 
 [[package]]
@@ -443,7 +443,7 @@ dependencies = [
  "oxrdf",
  "oxrdfxml",
  "oxttl",
- "thiserror 2.0.26",
+ "thiserror 1.0.69",
 ]
 
 [[package]]
@@ -456,7 +456,7 @@ dependencies = [
  "oxiri",
  "oxrdf",
  "quick-xml 0.42.0",
- "thiserror 2.0.26",
+ "thiserror 1.0.69",
 ]
 
 [[package]]
@@ -469,7 +469,7 @@ dependencies = [
  "oxilangtag",
  "oxiri",
  "oxrdf",
- "thiserror 2.0.26",
+ "thiserror 1.0.69",
 ]
 
 [[package]]
