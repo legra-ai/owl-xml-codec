@@ -31,7 +31,7 @@ pub use memory_budget::reader::{MemoryBudget, MemoryBudgetError};
 pub use owl_structural_model::{Comment, CommentPlace, EventComments, EventNumber, Occurrences};
 pub use prefix_table::PrefixDeclarationError;
 pub use rdf_structural_model::DocumentPosition;
-pub use reader::{IriReadings, OwlXmlReader};
+pub use reader::{IriReadings, OwlXmlReader, RelativeIris, TwoBases};
 pub use writer::{OwlXmlWriter, WriteError, WriteLimits};
 pub use xml_input::{CharacterEncoding, EncodingError};
 
@@ -329,6 +329,28 @@ pub enum Error {
     /// [`OwlXmlReader::with_owl_api_readings`] chose to stop.
     #[error("{0}")]
     IriReadings(Box<IriReadings>),
+    /// With [`RelativeIris::OwlApi`], an IRI for which the reading of the OWL API
+    /// is not an absolute IRI. It is one by the recommendation of the W3C.
+    #[error(
+        "the OWL API reads \"{}\" as <{}>, which is not a valid absolute IRI",
+        Shortened(&.0.written),
+        Shortened(&.0.owl_api)
+    )]
+    InvalidOwlApiIri(Box<IriReadings>),
+    /// With [`RelativeIris::OwlApi`], an entity with a relative IRI and an
+    /// `xml:base` of its own. The OWL API cannot read it.
+    #[error(
+        "the OWL API cannot read the relative IRI \"{}\" in an element for an entity that has its \
+         own xml:base; put the xml:base on an element around it, or write the full IRI",
+        Shortened(written)
+    )]
+    EntityBase {
+        /// The `IRI` or `abbreviatedIRI`, with its entities expanded.
+        written: Box<str>,
+    },
+    /// With [`RelativeIris::OwlApi`], relative IRIs under two bases.
+    #[error("{0}")]
+    TwoBases(Box<TwoBases>),
     /// A `Literal` with the datatype `rdf:PlainLiteral` and without
     /// `xml:lang` ends as one with a language does: `pl@fr`.
     #[error("{0}; give the Literal an xml:lang, also an empty one, or another datatypeIRI")]
@@ -357,6 +379,16 @@ impl Error {
         Self::UnsupportedElement {
             name: ElementName::new(name),
             expected,
+        }
+    }
+
+    /// Say where the document has the IRI that this is about. Only the reader
+    /// knows.
+    pub(crate) fn set_position(&mut self, position: DocumentPosition) {
+        match self {
+            Self::InvalidOwlApiIri(readings) => readings.position = position,
+            Self::TwoBases(bases) => bases.second_position = position,
+            _ => {}
         }
     }
 

@@ -151,7 +151,8 @@ impl Machine {
             Kind::TextValue(kind, text) => {
                 let value = match kind {
                     TextKind::Iri => {
-                        AnnotationValue::Iri(self.terms.resolve(&text, self.bases.current())?)
+                        let reference = text.trim_matches(xml_space);
+                        AnnotationValue::Iri(self.terms.resolve(reference, self.bases.current())?)
                     }
                     TextKind::AbbreviatedIri => {
                         let name = text.trim_matches(xml_space);

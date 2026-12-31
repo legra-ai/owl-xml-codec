@@ -10,6 +10,10 @@ pub(crate) struct Base {
     iri: Option<Iri<String>>,
     /// The IRI as the document has it, which can be relative itself.
     written: Box<str>,
+    /// The same with the white space around it, if there is any.
+    with_space: Option<Box<str>>,
+    /// Whether it is of the element whose attributes are read.
+    is_own: bool,
 }
 
 impl Base {
@@ -51,9 +55,12 @@ impl Base {
     /// The base that an `xml:base` here gives.
     pub(super) fn nested(&self, reference: &str) -> Result<Self, Error> {
         let iri = self.resolve(reference)?;
+        let written = reference.trim_matches(xml_space);
         Ok(Self {
             iri: Some(Self::without_fragment(iri)),
-            written: reference.trim_matches(xml_space).into(),
+            written: written.into(),
+            with_space: (written != reference).then(|| reference.into()),
+            is_own: true,
         })
     }
 
@@ -63,6 +70,15 @@ impl Base {
 
     pub(super) fn written(&self) -> &str {
         &self.written
+    }
+
+    /// The text of the attribute, with the white space around it.
+    pub(super) fn with_space(&self) -> &str {
+        self.with_space.as_deref().unwrap_or(&self.written)
+    }
+
+    pub(super) const fn is_own(&self) -> bool {
+        self.is_own
     }
 
     /// The bytes of the IRI. The text in the document cannot be longer than
@@ -95,6 +111,8 @@ impl Bases {
             document: Base {
                 written: document.as_ref().map_or("", |iri| iri.as_str()).into(),
                 iri: document.map(Base::without_fragment),
+                with_space: None,
+                is_own: false,
             },
             overrides: Vec::new(),
         }
@@ -108,7 +126,8 @@ impl Bases {
     }
 
     /// Record the `xml:base` of the element opened at `depth`.
-    pub(super) fn enter(&mut self, depth: usize, base: Base) {
+    pub(super) fn enter(&mut self, depth: usize, mut base: Base) {
+        base.is_own = false;
         self.overrides.push((depth, base));
     }
 

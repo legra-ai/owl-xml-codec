@@ -26,9 +26,11 @@ impl Machine {
             }
             Kind::Import(text) => {
                 let base = self.bases.current();
-                let iri = base.resolve(&text)?;
-                if let Some(owl_api) = &mut self.terms.owl_api {
-                    owl_api.joined(text.trim_matches(xml_space), base, &iri);
+                let mut iri = base.resolve(&text)?;
+                if let Some(owl_api) = &mut self.terms.owl_api
+                    && let Some(other) = owl_api.joined(text.trim_matches(xml_space), base, &iri)?
+                {
+                    iri = other;
                 }
                 self.terms.text.charge(iri.as_str().len())?;
                 OntologyEvent::Import(iri)
