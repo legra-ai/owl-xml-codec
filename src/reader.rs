@@ -2,15 +2,15 @@
 
 mod doctype_notes;
 mod encoding;
-mod owl_api_readings;
 mod position;
+mod relative_iris;
 
-use owl_api_readings::OnIriReadings;
 use owl_structural_model::{CommentTrack, EventRole};
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::name::{DEFAULT_MAX_NAMESPACE_BINDINGS, NamespaceResolver};
 use rdf_structural_model::DocumentPosition;
+use relative_iris::OnIriReadings;
 use tokio::io::AsyncRead;
 use xml_input::{Doctype, InvalidDoctype, Utf8Source};
 
@@ -20,7 +20,7 @@ use crate::event_input::EventInput;
 use crate::indent::Indent;
 use crate::{Config, Error, Excerpt, Occurrences, OntologyEvent};
 
-pub use owl_api_readings::IriReadings;
+pub use relative_iris::{IriReadings, RelativeIris, TwoBases};
 
 type Source<R> = Reader<EventInput<R>>;
 
@@ -143,7 +143,7 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
             self.state = State::Failed;
             return Err(Error::Interrupted);
         }
-        let result = match self.state {
+        let mut result = match self.state {
             State::Failed => Err(Error::Failed),
             State::Complete => Ok(None),
             State::Fresh => match self.check_config() {
@@ -153,14 +153,16 @@ impl<R: AsyncRead + Unpin> OwlXmlReader<R> {
             State::Reading => self.pull().await,
         };
         self.pulling = false;
-        if let Err(error) = &result {
+        if let Err(error) = &mut result {
             self.state = State::Failed;
             if error.is_in_document() {
-                self.failed_at = Some(if error.is_at_start() {
+                let position = if error.is_at_start() {
                     DocumentPosition::START
                 } else {
                     self.source.get_ref().event_position()
-                });
+                };
+                error.set_position(position);
+                self.failed_at = Some(position);
             }
         }
         result

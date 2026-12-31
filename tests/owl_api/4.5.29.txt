@@ -1,3 +1,50 @@
+== after-base-of-anonymous-individual.owx
+ClassAssertion(<http://example.com/shop/Pot> _:genid2147483648)
+Declaration(Class(<http://example.com/shop/Teapot>))
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+== after-base-of-axiom-annotation.owx
+Declaration(Annotation(<urn:p> "x") Class(<http://example.com/shop/Teapot>))
+Declaration(Class(<http://example.com/shop/Cup>))
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+== after-base-of-chain.owx
+Declaration(Class(<http://example.com/shop/Teapot>))
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+SubObjectPropertyOf(ObjectPropertyChain(<urn:p> ObjectInverseOf(<urn:q>)) <http://example.com/shop/r>)
+== after-base-of-expression.owx
+Declaration(Class(<http://example.com/shop/Teapot>))
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+SubClassOf(<urn:A> ObjectSomeValuesFrom(<urn:p> <urn:B>))
+== after-base-of-facet.owx
+DataPropertyRange(<urn:p> DatatypeRestriction(xsd:integer facetRestriction(minInclusive "1"^^xsd:integer)))
+Declaration(Class(<http://example.com/shop/Teapot>))
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+== after-base-of-import.owx
+Declaration(Class(<http://example.com/shop/Teapot>))
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+Import <http://example.com/other>
+== after-base-of-literal.owx
+AnnotationAssertion(<urn:p> <urn:x> "x")
+Declaration(Class(<http://example.com/shop/Teapot>))
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+== after-base-of-names.owx
+AnnotationAssertion(<urn:p> <http://example.com/terms#Pot> <http://example.com/shop/link>)
+Declaration(Class(<http://example.com/shop/Teapot>))
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+== after-base-of-ontology-annotation.owx
+Declaration(Class(<http://example.com/shop/Teapot>))
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+== after-base-of-prefix.owx
+Declaration(Class(<http://example.com/a/Teapot>))
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+== after-base-of-text.owx
+AnnotationAssertion(<urn:p> <urn:x> <http://example.com/shop/link>)
+Declaration(Class(<http://example.com/shop/Teapot>))
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+== after-own-base.owx
+Declaration(Class(<http://example.com/Cup>))
+Declaration(Class(<http://example.com/a/Pot>))
+Declaration(Class(<http://example.com/shop/Teapot>))
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
 == base-hash.owx
 Declaration(Class(<http://example.com/shop##Teapot>))
 Declaration(Class(<http://example.com/shop#../Teapot>))
@@ -52,6 +99,31 @@ ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
 Declaration(Class(<urn:shop:#Teapot>))
 Declaration(Class(<urn:shop:>))
 ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+== characters.owx
+Declaration(Class(<http://example.com/shop/100>))
+Declaration(Class(<http://example.com/shop/Tea%20pot>))
+Declaration(Class(<http://example.com/shop/Théière>))
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+== colon.owx
+Declaration(Class(<a:Teapot>))
+Declaration(Class(<http://example.com/shop#a:Teapot>))
+Declaration(Class(<http://example.com/shop./a:Teapot>))
+Declaration(Class(<http://example.com/shop/a:Teapot>))
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+== empty-base.owx
+Declaration(Class(<#Teapot>))
+ID OntologyID(OntologyIRI(<http://example.com/other>) VersionIRI(<null>))
+== empty-ontology-iri.owx
+Declaration(Class(<http://example.com/shop/Teapot>))
+ID OntologyID(OntologyIRI(<urn:absolute:>) VersionIRI(<null>))
+== empty-prefix.owx
+Declaration(Class(<http://example.com/shop#Teapot>))
+Declaration(Class(<http://example.com/shopTeapot>))
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+Prefix :=<>
+Prefix hash:=<#>
+== facet.owx
+ERROR IllegalArgumentException
 == import.owx
 ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
 Import <http://example.com/shop/other>
@@ -59,9 +131,53 @@ Import <http://example.com/shop/other>
 Declaration(Class(</c#Cup>))
 Declaration(Class(<http://example.com/a#Teapot>))
 ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+== no-base.owx
+Declaration(Class(<http://example.com/shop#Teapot>))
+Declaration(Class(<http://example.com/shop/Teapot>))
+Declaration(Class(<http://example.com/shopTeapot>))
+ID OntologyID(OntologyIRI(<http://example.com/other>) VersionIRI(<null>))
 == ontology-iri.owx
 Declaration(Class(<http://example.com/shop/Teapot>))
 ID OntologyID(OntologyIRI(<urn:absolute:ontology>) VersionIRI(<urn:absolute:1.0>))
+== own-base-and-absolute-iri.owx
+ERROR UnparsableOntologyException
+== own-base-of-entity-last.owx
+ERROR UnparsableOntologyException
+== own-base-of-entity.owx
+ERROR UnparsableOntologyException
+== own-base-of-import.owx
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+Import <http://example.com/a/other>
+== own-base-of-literal.owx
+AnnotationAssertion(<urn:p> <urn:x> "x"^^<http://example.com/a/type>)
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+== own-base-of-name.owx
+ERROR UnparsableOntologyException
+== own-base-of-names.owx
+AnnotationAssertion(<urn:p> <http://example.com/a/terms#Pot> <urn:x>)
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+Prefix up:=</terms#>
+== own-base-of-prefix.owx
+Declaration(Class(<http://example.com/a/terms#Teapot>))
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+Prefix up:=</terms#>
+== own-base-of-property.owx
+ERROR UnparsableOntologyException
+== own-base-of-text.owx
+AnnotationAssertion(<urn:p> <http://example.com/a/Cup> <http://example.com/a/link>)
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+== prefix-redeclared-relative.owx
+Declaration(Class(<http://example.com/shop/terms#Teapot>))
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+Prefix owl:=</terms#>
+== prefix-two-bases.owx
+Declaration(Class(<http://example.com/a/terms#Teapot>))
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+Prefix up:=</terms#>
+== prefix-two-hashes.owx
+Declaration(Class(<http://example.com/shop#Teapot>))
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+Prefix hash:=<#>
 == prefix.owx
 AnnotationAssertion(<urn:p> <http://example.com/shop//terms#Pot> <http://example.com/shop/terms#Pot>)
 Declaration(Class(<http://example.com/shop//terms#Teapot>))
@@ -69,6 +185,46 @@ Declaration(Class(<http://example.com/shop/terms#Teapot>))
 ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
 Prefix ex:=<terms#>
 Prefix up:=</terms#>
+== relative-base.owx
+Declaration(Class(<sub#Teapot>))
+ID OntologyID(OntologyIRI(<http://example.com/other>) VersionIRI(<null>))
+== relative-version-iri.owx
+Declaration(Class(<http://example.com/shop#Teapot>))
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<urn:absolute:/1.0>))
+== spaces-after.owx
+ERROR UnparsableOntologyException
+== spaces-before.owx
+ERROR UnparsableOntologyException
+== spaces-in-absolute-iri.owx
+ERROR UnparsableOntologyException
+== spaces-in-address.owx
+Declaration(Class(<http://example.com/shop/Teapot>))
+ID OntologyID(OntologyIRI(<http://example.com/shop >) VersionIRI(<null>))
+== spaces-in-base.owx
+ERROR IllegalArgumentException
+== spaces-in-datatype.owx
+ERROR UnparsableOntologyException
+== spaces-in-name.owx
+AnnotationAssertion(<urn:p> <http://example.com/shop/terms#Pot> <urn:x>)
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+Prefix up:=</terms#>
+== spaces-in-prefix.owx
+Declaration(Class(<http://example.com/shop/Teapot>))
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+Prefix up:=< /terms# >
+== spaces-in-text.owx
+AnnotationAssertion(<urn:p> <http://example.com/shop/Teapot> <http://example.com/link>)
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+Import <http://example.com/shop/other>
+== spaces-in-used-prefix.owx
+ERROR UnparsableOntologyException
+== unused-base.owx
+Declaration(Class(<http://example.com/Cup>))
+Declaration(Class(<http://example.com/shop/Teapot>))
+ID OntologyID(OntologyIRI(<http://example.com/shop>) VersionIRI(<null>))
+== unused-relative-base.owx
+Declaration(Class(<http://example.com/Cup>))
+ID OntologyID(OntologyIRI(<http://example.com/other>) VersionIRI(<null>))
 == values.owx
 AnnotationAssertion(<http://example.com/shop/p> <http://example.com/shop/Teapot> <http://example.com/shop/link>)
 AnnotationAssertion(<urn:p> <urn:x> "x"^^<http://example.com/shop/type>)

@@ -21,3 +21,4 @@ pub(crate) use attributes::check_text;
 pub(crate) use frame::{OWL, Phase};
 pub(crate) use machine::Machine;
 pub(crate) use machine_buffers::MachineBuffers;
+pub(crate) use owl_api::OwlApi;

@@ -1,0 +1,4 @@
+<?xml version="1.0"?>
+<Ontology xmlns="http://www.w3.org/2002/07/owl#" xml:base="sub" ontologyIRI="http://example.com/other">
+    <Declaration><Class IRI="http://example.com/Cup"/></Declaration>
+</Ontology>

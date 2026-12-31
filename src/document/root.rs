@@ -21,9 +21,11 @@ impl Phase {
             "Prefix" => {
                 let name = PrefixTable::label(attrs.required(AttributeName::Name)?.into_owned())?;
                 let written = attrs.required(AttributeName::Iri)?;
-                let iri = base.resolve(&written)?;
-                if let Some(owl_api) = &mut terms.owl_api {
-                    owl_api.namespace(name.as_str(), written.trim_matches(xml_space), &iri);
+                let mut iri = base.resolve(&written)?;
+                if let Some(owl_api) = &mut terms.owl_api
+                    && let Some(other) = owl_api.namespace(name.as_str(), &written, base, &iri)?
+                {
+                    iri = other;
                 }
                 (Phase::Prefix, Kind::Prefix { name, iri })
             }
