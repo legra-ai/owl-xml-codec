@@ -375,7 +375,7 @@ dependencies = [
 
 [[package]]
 name = "owl-xml-codec"
-version = "0.0.39"
+version = "0.0.40"
 dependencies = [
  "encoding_rs",
  "horned-owl",
