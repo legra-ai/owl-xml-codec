@@ -418,7 +418,7 @@ dependencies = [
  "oxiri",
  "oxrdf",
  "ryu-js",
- "thiserror 1.0.69",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -430,7 +430,7 @@ dependencies = [
  "oxilangtag",
  "oxiri",
  "rand",
- "thiserror 1.0.69",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -443,7 +443,7 @@ dependencies = [
  "oxrdf",
  "oxrdfxml",
  "oxttl",
- "thiserror 1.0.69",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -456,7 +456,7 @@ dependencies = [
  "oxiri",
  "oxrdf",
  "quick-xml 0.42.0",
- "thiserror 1.0.69",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -469,7 +469,7 @@ dependencies = [
  "oxilangtag",
  "oxiri",
  "oxrdf",
- "thiserror 1.0.69",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -900,9 +900,9 @@ dependencies = [
 
 [[package]]
 name = "xml-input"
-version = "0.0.6"
+version = "0.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d38703cdf76ef39bc9da77c5eac7843c6764fe814fc1510ccfcd5be7c12a12df"
+checksum = "8228278687d61f88d24ba565ebaa33b0245724ea34e56f3be394e2ed0f45935e"
 dependencies = [
  "encoding_rs",
  "iri-namespace",
